@@ -1,0 +1,1 @@
+{"name":"@maintenance/api-client","version":"0.1.0","type":"module","main":"./src/index.ts","react-native":"./src/index.ts","exports":"./src/index.ts","dependencies":{"socket.io-client":"^4.8.4"}}

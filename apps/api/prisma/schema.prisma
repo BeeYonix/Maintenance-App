@@ -1,0 +1,454 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  SITE_MANAGER
+  SUPERVISOR
+  TECHNICIAN
+  VIEWER
+}
+enum AssetStatus {
+  RUNNING
+  BROKEN
+  UNDER_MAINTENANCE
+}
+enum TicketStatus {
+  RAISED
+  ACCEPTED
+  REPAIR_IN_PROGRESS
+  RESOLVED_BY_TECH
+  CLOSED
+}
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+enum ApprovalType {
+  ADD_OWNER
+  DELETE_ORG
+  REMOVE_OWNER
+  DEMOTE_OWNER
+  CHANGE_PLAN
+  CHANGE_BILLING
+}
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  EXECUTED
+  REVOKED
+}
+
+model Organization {
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  slug String @unique
+  logoStorageKey String? @map("logo_storage_key")
+  active Boolean @default(true)
+  billingOwnerMembershipId String? @map("billing_owner_membership_id") @db.Uuid
+  billingContactEmail String? @map("billing_contact_email")
+  createdAt DateTime @default(now()) @map("created_at")
+  memberships Membership[]
+  sites Site[]
+  settings OrganizationSettings?
+  invitations Invitation[]
+  assetCategories AssetCategory[]
+  notificationPreferences NotificationPreference[]
+  assets Asset[]
+  tickets Ticket[]
+  notifications Notification[]
+  deviceTokens DeviceToken[]
+  auditLogs AuditLog[]
+  subscription Subscription?
+  @@map("organizations")
+}
+
+model Plan {
+  id String @id @default(uuid()) @db.Uuid
+  name String @unique
+  maxSites Int? @map("max_sites")
+  maxOwners Int? @map("max_owners")
+  maxUsers Int? @map("max_users")
+  maxAssets Int? @map("max_assets")
+  features Json @default("{}")
+  subscriptions Subscription[]
+  @@map("plans")
+}
+
+model Subscription {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @unique @map("organization_id") @db.Uuid
+  planId String @map("plan_id") @db.Uuid
+  status String @default("ACTIVE")
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id])
+  @@index([organizationId, status])
+  @@map("subscriptions")
+}
+
+model User {
+  id String @id @default(uuid()) @db.Uuid
+  name String?
+  phone String?
+  email String @unique
+  passwordHash String @map("password_hash")
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  resetTokenHash String? @map("reset_token_hash")
+  resetExpiresAt DateTime? @map("reset_expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  memberships Membership[]
+  refreshTokens RefreshToken[]
+  verificationTokens VerificationToken[]
+  @@map("users")
+}
+
+model VerificationToken {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  tokenHash String @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, expiresAt])
+  @@map("verification_tokens")
+}
+
+model Membership {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  role Role
+  allSites Boolean @default(false) @map("all_sites")
+  active Boolean @default(true)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sites MembershipSite[]
+  raisedTickets Ticket[] @relation("TicketRaisedBy")
+  assignedTickets Ticket[] @relation("TicketAssignedTo")
+  ticketComments TicketComment[]
+  notificationPreferences NotificationPreference[]
+  notifications Notification[]
+  acknowledgedNotifications Notification[] @relation("NotificationAcknowledgedBy")
+  claimedNotifications Notification[] @relation("NotificationClaimedBy")
+  deviceTokens DeviceToken[]
+  @@unique([organizationId, userId])
+  @@index([organizationId, role])
+  @@map("memberships")
+}
+
+model Site {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  name String
+  code String
+  ticketCounter Int @default(0) @map("ticket_counter")
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  members MembershipSite[]
+  settings SiteSettings?
+  assets Asset[]
+  tickets Ticket[]
+  notifications Notification[]
+  @@unique([organizationId, code])
+  @@index([organizationId, id])
+  @@map("sites")
+}
+
+model MembershipSite {
+  organizationId String @map("organization_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  @@id([membershipId, siteId])
+  @@index([organizationId, siteId])
+  @@map("membership_sites")
+}
+
+model Invitation {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  email String
+  role Role
+  tokenHash String @unique @map("token_hash")
+  siteIds String[] @default([]) @map("site_ids")
+  expiresAt DateTime @map("expires_at")
+  acceptedAt DateTime? @map("accepted_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  @@index([organizationId, email])
+  @@map("invitations")
+}
+
+model OrganizationSettings {
+  organizationId String @id @map("organization_id") @db.Uuid
+  acceptTimeoutSeconds Int @default(60) @map("accept_timeout_seconds")
+  requirePhoto Boolean @default(true) @map("require_photo")
+  requireSupervisorClose Boolean @default(true) @map("require_supervisor_close")
+  etaOverrunAlerts Boolean @default(true) @map("eta_overrun_alerts")
+  crossSiteFallback Boolean @default(false) @map("cross_site_fallback")
+  ownerApprovalRequired Boolean @default(true) @map("owner_approval_required")
+  ownerApprovalThreshold Int @default(1) @map("owner_approval_threshold")
+  customLabels Json @default("{}") @map("custom_labels")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  @@map("organization_settings")
+}
+
+model SiteSettings {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  siteId String @unique @map("site_id") @db.Uuid
+  acceptTimeoutSeconds Int? @map("accept_timeout_seconds")
+  requirePhoto Boolean? @map("require_photo")
+  requireSupervisorClose Boolean? @map("require_supervisor_close")
+  etaOverrunAlerts Boolean? @map("eta_overrun_alerts")
+  crossSiteFallback Boolean? @map("cross_site_fallback")
+  ownerApprovalRequired Boolean? @map("owner_approval_required")
+  ownerApprovalThreshold Int? @map("owner_approval_threshold")
+  customLabels Json? @map("custom_labels")
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  @@index([organizationId, siteId])
+  @@map("site_settings")
+}
+
+model NotificationPreference {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  siteId String? @map("site_id") @db.Uuid
+  preferences Json @default("{}")
+  quietHoursStart String? @map("quiet_hours_start")
+  quietHoursEnd String? @map("quiet_hours_end")
+  timeZone String @default("UTC") @map("time_zone")
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  @@unique([membershipId, siteId])
+  @@index([organizationId, membershipId])
+  @@map("notification_preferences")
+}
+
+model Asset {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  name String
+  description String?
+  qrCodeValue String @unique @map("qr_code_value")
+  categoryId String? @map("category_id") @db.Uuid
+  status AssetStatus @default(RUNNING)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  site Site @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  category AssetCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  tickets Ticket[]
+  @@index([organizationId, siteId])
+  @@map("assets")
+}
+
+model AssetCategory {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  name String
+  code String
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assets Asset[]
+  @@unique([organizationId, code])
+  @@index([organizationId, id])
+  @@map("asset_categories")
+}
+
+model Ticket {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  assetId String @map("asset_id") @db.Uuid
+  ticketNo String @map("ticket_no")
+  raisedByMembershipId String @map("raised_by") @db.Uuid
+  assignedToMembershipId String? @map("assigned_to") @db.Uuid
+  description String
+  priority Priority @default(NORMAL)
+  status TicketStatus @default(RAISED)
+  acceptDeadlineAt DateTime @map("accept_deadline_at")
+  acceptedAt DateTime? @map("accepted_at")
+  diagnosis String?
+  etaMinutes Int? @map("eta_minutes")
+  etaAt DateTime? @map("eta_at")
+  etaOverrunAt DateTime? @map("eta_overrun_at")
+  brokenSince DateTime @map("broken_since")
+  resolvedAt DateTime? @map("resolved_at")
+  closedAt DateTime? @map("closed_at")
+  isEscalated Boolean @default(false) @map("is_escalated")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  site Site @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  raisedBy Membership @relation("TicketRaisedBy", fields: [raisedByMembershipId], references: [id], onDelete: Restrict)
+  assignedTo Membership? @relation("TicketAssignedTo", fields: [assignedToMembershipId], references: [id], onDelete: SetNull)
+  attachments TicketAttachment[]
+  events TicketEvent[]
+  comments TicketComment[]
+  notifications Notification[]
+  @@unique([siteId, ticketNo])
+  @@index([organizationId, siteId])
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, assetId, status])
+  @@map("tickets")
+}
+
+model Notification {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  siteId String? @map("site_id") @db.Uuid
+  ticketId String? @map("ticket_id") @db.Uuid
+  groupKey String @map("group_key")
+  event String
+  priority Priority @default(NORMAL)
+  title String
+  body String
+  acknowledgedByMembershipId String? @map("acknowledged_by_membership_id") @db.Uuid
+  acknowledgedAt DateTime? @map("acknowledged_at")
+  claimedByMembershipId String? @map("claimed_by_membership_id") @db.Uuid
+  claimedAt DateTime? @map("claimed_at")
+  emailFallbackSentAt DateTime? @map("email_fallback_sent_at")
+  pushQueuedAt DateTime? @map("push_queued_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  site Site? @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  ticket Ticket? @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  acknowledgedBy Membership? @relation("NotificationAcknowledgedBy", fields: [acknowledgedByMembershipId], references: [id], onDelete: SetNull)
+  claimedBy Membership? @relation("NotificationClaimedBy", fields: [claimedByMembershipId], references: [id], onDelete: SetNull)
+  @@unique([organizationId, membershipId, groupKey])
+  @@index([organizationId, membershipId, createdAt])
+  @@index([organizationId, groupKey])
+  @@map("notifications")
+}
+
+model DeviceToken {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  expoPushToken String @unique @map("expo_push_token")
+  platform String
+  active Boolean @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  @@index([organizationId, membershipId, active])
+  @@map("device_tokens")
+}
+
+model TicketAttachment {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  ticketId String @map("ticket_id") @db.Uuid
+  storageKey String @map("storage_key")
+  contentType String @map("content_type")
+  sizeBytes Int @map("size_bytes")
+  createdAt DateTime @default(now()) @map("created_at")
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  @@index([organizationId, ticketId])
+  @@map("ticket_attachments")
+}
+
+model TicketEvent {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  ticketId String @map("ticket_id") @db.Uuid
+  actorMembershipId String? @map("actor_membership_id") @db.Uuid
+  type String
+  fromStatus TicketStatus? @map("from_status")
+  toStatus TicketStatus? @map("to_status")
+  details Json @default("{}")
+  createdAt DateTime @default(now()) @map("created_at")
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  @@index([organizationId, ticketId, createdAt])
+  @@map("ticket_events")
+}
+
+model TicketComment {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  ticketId String @map("ticket_id") @db.Uuid
+  authorMembershipId String @map("author_membership_id") @db.Uuid
+  body String
+  createdAt DateTime @default(now()) @map("created_at")
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author Membership @relation(fields: [authorMembershipId], references: [id], onDelete: Restrict)
+  @@index([organizationId, ticketId, createdAt])
+  @@map("ticket_comments")
+}
+
+model RefreshToken {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  tokenHash String @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, revokedAt])
+  @@map("refresh_tokens")
+}
+
+model ApprovalRequest {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  requesterMembershipId String @map("requester_membership_id") @db.Uuid
+  type ApprovalType
+  status ApprovalStatus @default(PENDING)
+  payload Json
+  requiredVotes Int @default(1) @map("required_votes")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  @@index([organizationId, status])
+  @@map("approval_requests")
+}
+
+model ApprovalVote {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  requestId String @map("request_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  approved Boolean
+  createdAt DateTime @default(now()) @map("created_at")
+  @@unique([requestId, membershipId])
+  @@index([organizationId, requestId])
+  @@map("approval_votes")
+}
+
+model AuditLog {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  actorMembershipId String? @map("actor_membership_id") @db.Uuid
+  action String
+  entityType String @map("entity_type")
+  entityId String? @map("entity_id") @db.Uuid
+  details Json @default("{}")
+  createdAt DateTime @default(now()) @map("created_at")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  @@index([organizationId, createdAt])
+  @@map("audit_logs")
+}
+
+model SuperAdmin {
+  id String @id @default(uuid()) @db.Uuid
+  email String @unique
+  passwordHash String @map("password_hash")
+  createdAt DateTime @default(now()) @map("created_at")
+  @@map("super_admins")
+}

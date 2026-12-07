@@ -1,0 +1,101 @@
+# Implementation Backlog
+
+Updated: 2026-12-05
+
+This file tracks work intentionally deferred, incomplete verification, and phases that have not started. Update it at the end of each phase: move completed items to **Done**, add newly discovered gaps, and keep the next phase marked **Not started** until requested.
+
+## Deferred from completed phases
+
+### Phase 1 — foundation
+
+- [x] Set up PostgreSQL 16 and Redis 7 with Docker Compose. Both containers are healthy; local app connections use a non-superuser role so forced RLS is exercised.
+- [x] Apply the Phase 1 migration and run the database integration suite against the separate `maintenance_test` database. RLS isolation, concurrent last-owner changes, invitation expiry, and refresh-token rotation pass.
+- [ ] Configure `SMTP_URL` and `MAIL_FROM` in each deployed environment; local development uses the API console when SMTP is unset.
+- [ ] Move organization rate-limit counters from process memory to Redis before running multiple API replicas.
+- [x] Implement owner removal/demotion through the approval workflow in Phase 7. The database trigger and internal transactional guard protect the owner count; no direct public owner-change endpoint is exposed.
+
+### Phase 2 — assets and settings
+
+- [x] Apply the Phase 2 migration and pass the database-backed test for site-scoped asset listing.
+- [ ] Add edit and delete controls to the Sites and Assets management screens. Their APIs support CRUD; the current screens focus on listing, creating, and importing.
+- [ ] Show CSV import results in a dedicated downloadable report when an import contains row errors. Current UI displays the errors inline.
+
+### Phase 3 — ticket flow
+
+- [x] Apply the Phase 3 migration and pass the database-backed ticket tests (ticket numbering, acceptance race, duplicate open ticket, and cross-site access).
+- [x] Configure local S3-compatible storage and the ticket-photo bucket. Production S3 credentials/storage remain a deployment task.
+
+### Phase 4 — timers and notifications
+
+- [x] Apply the Phase 4 migration and pass PostgreSQL-backed notification/RLS and concurrent-acknowledgement tests.
+- [x] Run Redis with the API. The local Redis container is healthy and the API starts successfully.
+- [ ] Add the Socket.IO Redis adapter before running multiple API replicas; rooms and emits currently live in one API process.
+- [ ] Configure production SMTP and Expo credentials for critical email fallback and push delivery.
+
+## Phase status and remaining work
+
+### Phase 5 — owner dashboard (web)
+
+- [x] Build typed REST/socket clients and dashboard hooks for summaries, machine details, alerts, and server-corrected countdowns.
+- [x] Build the owner dashboard with site switcher, status cards, active-ticket drill-downs/timeline, ticket list filters, alerts, and owner list.
+- [x] Add responsive light styling and server-offset countdown tests.
+- [x] Add approval-backed actions to invite/step down owners and set billing contact. The owner list itself remains read-only in Phase 5.
+- [x] Add server API support for billing-contact display and approved changes.
+- [ ] Add dashboard component/hook tests beyond the countdown helper unit tests.
+- [ ] Show full closed-ticket event/comment timeline; ticket history lists/filter tickets, while timeline drill-down is available for active machine tickets.
+- [ ] Verify dashboard endpoints against PostgreSQL; the database is ready, but dashboard-specific endpoint smoke checks remain.
+
+### Phase 6 — mobile app
+
+- [x] Replace the Expo shell with secure auth, organization/site switching, and role-based navigation.
+- [x] Add supervisor ticket creation and close flows, technician acceptance/diagnosis/resolution flows, and monitoring views for other roles.
+- [x] Add SecureStore token handling, push registration/deep links, owner biometric lock, offline site/asset/dashboard caches, foreground resync, and shared role/countdown/routing tests.
+- [ ] Run on physical iOS/Android devices to verify camera, push permissions/delivery, Face ID/biometrics, notification channels, and background/resume behavior.
+- [ ] Replace the placeholder EAS project ID and provide device EAS credentials before building a distributable development client.
+- [ ] Re-run the full mobile ticket flow against the local PostgreSQL, Redis, and S3-compatible storage stack; verify from a device using a LAN-reachable API URL.
+- [ ] Add native component tests for ticket screens and accessibility checks; current tests cover shared role navigation, countdown correction, and notification routing.
+- [x] Add owner-editable technician phone numbers in web Users and a supervisor call action in the mobile repair screen. Owners must enter a number for each technician before calling is available.
+- [x] Add the mobile Pending Approvals inbox with password-confirmed voting.
+
+### Phase 7 — approvals, billing, and admin
+
+- [x] Implement approval requests/votes and execution for organization deactivation, owner changes, plan changes, and billing-contact changes. Enforce password reauthentication, no self-approval, owner thresholds, 48-hour expiry, and requester revocation.
+- [x] Add web/mobile approval inboxes, billing-contact flow, free-plan limit enforcement behind `FREE_PLAN_LIMITS_ENABLED`, and super-admin organization/usage screens. Free-plan defaults are 3 sites, 2 owners, 10 users, and 100 assets.
+- [x] Add approval concurrency, threshold, expiry, revocation, last-owner, and sole-owner bootstrap tests.
+- [x] Add super-admin owner bootstrap for organizations with one active owner and no pending owner invitations; access is controlled by the `SUPER_ADMIN_EMAILS` allowlist.
+
+### Phase 8 — hardening and release
+
+**Status: Not started.**
+
+- [ ] Add cross-tenant/site security coverage, rate-limit and audit reviews, data export/deletion, optional TOTP, structured observability, health checks, queue fairness, and load tests.
+- [ ] Add Dockerfiles, CI, deployment documentation, backup/PITR guidance, app-store checklist, architecture diagram, and final risk/gap report.
+
+## Current verification status
+
+- [x] Add owner-managed organization name and logo branding, available to web and mobile members; branding refreshes in active clients.
+- [x] Add a mobile ticket-created confirmation, screen transitions, and a dedicated audible Android channel for new-ticket push alerts to technicians.
+- [x] Keep accepted and repair tickets visible in the technician Active tickets screen; add foreground ticket alerts and visible notification registration status in More.
+- [x] Rebuild the technician mobile flow around the supplied Incoming ticket, My tickets, Diagnosis and ETA, and Repair in progress designs. Wire acceptance, diagnosis, ETA revision, resolution, countdowns, and Done status to the API.
+- [x] Move technician notification settings into the dark technician workspace and remove the legacy Incoming technician screen and route. Catch Expo Go's Android notification-channel error and show a readable alert status.
+- [x] Replace the supervisor mobile screens with the supplied My tickets, Raise ticket, Repair status, and Verify and close designs. Keep camera, QR scanning, priority, ticket creation, countdown, ETA, note, close, and reopen actions connected.
+- [x] Keep supervisor photos as resized JPEGs and attach them to ticket creation in multipart FormData.
+- [x] Use Expo File as the native multipart photo part. Expo SDK 58 rejects both array-backed Blobs and React Native URI objects in its FormData converter; the web upload path is unchanged.
+- [x] Add supervisor reopen action that restarts technician acceptance, marks the machine broken again, and sends new notifications. Apply the user-phone migration to the local app database.
+- [x] Serve ticket photos through an authenticated API route so physical phones can display supervisor photos when local object storage uses `localhost`.
+- [x] Apply the supplied dark owner web designs to Dashboard, Broken down, Under maintenance, Alerts, Tickets, Assets, and Users. Add live status cards and timers, factory filters, alert actions, ticket export, and machine detail instructions. Keep owner branding and the existing management forms available.
+- [x] Restyle the mobile supervisor and technician sign-in screen with the supplied dark industrial SVG background, reduced-motion support, keyboard-safe form, and unchanged authentication flow. Expo SDK 58 compatible SVG, Reanimated, and Worklets packages are installed; mobile typecheck and Android JS export pass.
+- [x] Separate broken and under-maintenance machine counts in owner dashboard API responses; allow owners to save supervisor phone numbers for the machine contact action.
+- [x] Apply the organization-branding migration to the local app database using the migration account.
+
+- Local PostgreSQL 16 and Redis 7 containers are healthy. S3-compatible storage is running locally and the ticket-photo bucket was created. The Phase 7 migration is applied to the app database and separate `maintenance_test` database; the demo seed is loaded into the app database.
+- API and web production builds pass; mobile typecheck passes. The PostgreSQL integration suite previously passed all 45 tests against `maintenance_test` using the non-superuser app role; dashboard-core tests passed (5 tests).
+- Fixed API `.env` discovery for workspace runs and removed the invalid asset `createdAt` selection. Added the missing `ioredis` runtime dependency; API startup, demo login/organization selection, and signup organization creation now pass local smoke checks. Signup test records were removed afterward.
+- Dashboard-specific endpoint smoke checks and physical-device verification remain pending. Production S3, SMTP/push credentials, and multi-replica Redis adapters remain deployment tasks.
+- Verify new-logo uploads and technician alert sound on physical devices; Android notification sound can be muted by OS or user notification settings.
+- Verify technician alert sound and notification delivery on a physical device. Foreground alerts now use local notifications; background push still needs a device development build and working Expo credentials.
+- Check the new technician screens on a physical phone for layout, photo rendering, and the complete acceptance-to-resolution flow.
+- Check the new supervisor screens on a physical phone, including camera/QR/photo upload, ETA refresh, verification, reopening, and calling after an owner adds a technician phone number.
+- Retry supervisor ticket creation with a photo on the physical Expo Go device; TypeScript passes, but the Android export attempt hit a local Node out-of-memory error and does not verify the upload request.
+- Check the new owner web layout in a browser at desktop and mobile widths using an organization with live tickets. Verify authenticated ticket photos, alert acknowledgement, CSV export, and the call/instruction actions. Last-active timestamps are not currently recorded by the API, so the Users table shows a dash.
+- Check the animated mobile sign-in screen on a physical Android phone and an iPhone, including keyboard overlap, reduced-motion setting, and successful supervisor and technician sign-ins.

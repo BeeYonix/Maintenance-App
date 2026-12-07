@@ -1,0 +1,1 @@
+{"name":"@maintenance/dashboard-core","version":"0.1.0","type":"module","main":"./src/index.ts","react-native":"./src/index.ts","exports":"./src/index.ts","scripts":{"test":"vitest run"},"dependencies":{"@maintenance/api-client":"workspace:*","react":"^18.3.1"},"peerDependencies":{"@tanstack/react-query":"5.108.4"},"devDependencies":{"@types/react":"^18.3.12","vitest":"3.0.5"}}

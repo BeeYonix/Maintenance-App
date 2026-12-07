@@ -1,0 +1,158 @@
+import React from 'react';
+import { ActivityIndicator, Alert, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { TechnicianSettings } from './TechnicianSettings';
+
+type Ticket = {
+  id: string; ticketNo: string; status: string; description: string; priority?: string; createdAt: string; acceptedAt: string | null; resolvedAt: string | null;
+  acceptDeadlineAt: string; etaAt: string | null; etaMinutes?: number | null; diagnosis: string | null;
+  site: { id: string; name: string; code: string };
+  asset: { name: string };
+  raisedBy: { user: { name: string | null; email: string } };
+  assignedTo: { id: string; user?: { name: string | null } } | null;
+  attachments?: { id: string; url?: string }[];
+  events?: { type: string; createdAt: string }[];
+};
+type Call = <T,>(path: string, init?: RequestInit) => Promise<T>;
+type List = { items: Ticket[]; serverTime: string };
+type Section = 'Incoming' | 'Active' | 'Done';
+const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
+const c = { bg: '#101827', panel: '#202b3d', panel2: '#364153', white: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228', green: '#1bc965', blue: '#37c4fa', line: '#364152' };
+
+function clock(ms: number) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+function Button({ label, onPress, color = c.yellow, disabled = false }: { label: string; onPress: () => void; color?: string; disabled?: boolean }) {
+  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, { backgroundColor: color, opacity: disabled ? 0.5 : 1 }]}><Text style={s.buttonText}>{label}</Text></Pressable>;
+}
+function Chip({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[s.chip, selected && { backgroundColor: c.yellow }]}><Text style={[s.chipText, selected && { color: c.bg }]}>{label}</Text></Pressable>;
+}
+
+export function TechnicianWorkspace({ call, token, siteId, sites, membershipId, name, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; token: string; siteId: string; sites: { id: string; name: string }[]; membershipId: string; name?: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
+  const [tickets, setTickets] = React.useState<Ticket[]>([]);
+  const [section, setSection] = React.useState<Section>('Incoming');
+  const [selected, setSelected] = React.useState<Ticket | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [now, setNow] = React.useState(Date.now());
+  const [offset, setOffset] = React.useState(0);
+  const [busy, setBusy] = React.useState(false);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    try {
+      const result = await call<List>('/tickets?limit=100');
+      setOffset(Date.parse(result.serverTime) - Date.now());
+      setTickets(result.items.filter((ticket) => !siteId || ticket.site.id === siteId));
+      setError('');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load tickets'); }
+    finally { setLoading(false); setRefreshing(false); }
+  }, [call, siteId]);
+  React.useEffect(() => { void load(); const timer = setInterval(() => void load(), 5_000); return () => clearInterval(timer); }, [load]);
+  React.useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  React.useEffect(() => { if (deepTicketId) void call<Ticket>(`/tickets/${deepTicketId}`).then(setSelected).catch(() => undefined); }, [deepTicketId, call]);
+
+  const incoming = tickets.filter((ticket) => ticket.status === 'RAISED');
+  const active = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status));
+  const done = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['RESOLVED_BY_TECH', 'CLOSED'].includes(ticket.status));
+  const fixedThisWeek = done.filter((ticket) => ticket.resolvedAt && Date.parse(ticket.resolvedAt) >= now - 7 * 24 * 60 * 60_000).length;
+  const accepted = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ticket.acceptedAt);
+  const averageAcceptSeconds = accepted.length ? Math.round(accepted.reduce((sum, ticket) => sum + (Date.parse(ticket.acceptedAt!) - Date.parse(ticket.createdAt)) / 1000, 0) / accepted.length) : 0;
+  const displayName = name || tickets.find((ticket) => ticket.assignedTo?.id === membershipId)?.assignedTo?.user?.name || 'Technician';
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const rows = section === 'Incoming' ? incoming : section === 'Active' ? active : done;
+  const open = async (ticket: Ticket) => {
+    setSelected(ticket);
+    try { setSelected(await call<Ticket>(`/tickets/${ticket.id}`)); }
+    catch (cause) { Alert.alert('Could not open ticket', cause instanceof Error ? cause.message : 'Request failed'); }
+  };
+  const close = () => { setSelected(null); onClearDeepTicket(); };
+  const perform = async (path: string, body?: object, method: 'POST' | 'PATCH' = 'POST') => {
+    if (!selected || busy) return;
+    setBusy(true);
+    try {
+      const updated = await call<Ticket>(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      setSelected(updated);
+      await load();
+      if (updated.status === 'CLOSED' || updated.status === 'RESOLVED_BY_TECH') { setSection('Done'); setSelected(null); Alert.alert('Repair completed', 'The supervisor has been notified.'); }
+    } catch (cause) { Alert.alert('Could not update ticket', cause instanceof Error ? cause.message : 'Request failed'); }
+    finally { setBusy(false); }
+  };
+
+  return <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
+    <View style={s.topBar}><View style={s.topIdentity}>{logoSource && <Image source={logoSource} style={s.logo} resizeMode="contain" />}<Pressable onPress={() => settingsOpen ? setSettingsOpen(false) : selected ? close() : setSection('Incoming')}><Text style={s.topTitle}>{settingsOpen ? 'Settings' : selected ? selected.status === 'RAISED' ? 'Incoming ticket' : selected.status === 'ACCEPTED' ? 'Diagnosis and ETA' : 'Repair in progress' : 'My tickets'}</Text></Pressable></View><Pressable accessibilityRole="button" onPress={() => setSettingsOpen((open) => !open)}><Text style={s.topAction}>{settingsOpen ? 'Back' : 'More  ⋯'}</Text></Pressable></View>
+    {settingsOpen ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : selected ? <TicketView ticket={selected} token={token} now={now + offset} busy={busy} onBack={close} onAccept={() => void perform(`/tickets/${selected.id}/accept`)} onDiagnose={(diagnosis, etaMinutes) => void perform(`/tickets/${selected.id}/diagnosis`, { diagnosis, etaMinutes })} onRevise={(etaMinutes) => void perform(`/tickets/${selected.id}/eta`, { etaMinutes }, 'PATCH')} onResolve={() => void perform(`/tickets/${selected.id}/resolve`)} /> : <ScrollView style={s.scroll} refreshControl={<RefreshControl refreshing={refreshing} tintColor={c.yellow} onRefresh={() => { setRefreshing(true); void load(); }} />}>
+      <Text style={s.greeting}>{greeting}, {displayName}</Text>
+      <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => setSection(item)} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
+      <Text style={s.hint}>{section === 'Incoming' ? 'Incoming: accept before the timer ends' : section === 'Active' ? 'Your accepted tickets and active repairs' : 'Repairs completed by you'}</Text>
+      {error ? <Text style={s.error}>{error}</Text> : null}
+      {loading ? <ActivityIndicator color={c.yellow} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket) => <Pressable accessibilityRole="button" key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></Pressable>)}
+      {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
+      <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
+    </ScrollView>}
+  </SafeAreaView>;
+}
+
+function TicketView({ ticket, token, now, busy, onBack, onAccept, onDiagnose, onRevise, onResolve }: { ticket: Ticket; token: string; now: number; busy: boolean; onBack: () => void; onAccept: () => void; onDiagnose: (diagnosis: string, etaMinutes: number) => void; onRevise: (etaMinutes: number) => void; onResolve: () => void }) {
+  const [cause, setCause] = React.useState('Electrical');
+  const [finding, setFinding] = React.useState('');
+  const [eta, setEta] = React.useState(30);
+  const [customEta, setCustomEta] = React.useState('');
+  const [spare, setSpare] = React.useState(false);
+  const [revising, setRevising] = React.useState(false);
+  const [revisedEta, setRevisedEta] = React.useState('');
+  const remaining = ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) - now : ticket.etaAt ? Date.parse(ticket.etaAt) - now : 0;
+  const progress = ticket.etaMinutes ? Math.max(0, Math.min(100, 100 - remaining / (ticket.etaMinutes * 60_000) * 100)) : 0;
+  const minutes = eta === 0 ? Number(customEta) : eta;
+  const photo = ticket.attachments?.find((item) => item.id);
+  return <View style={s.detail}>
+    <ScrollView contentContainerStyle={{ paddingBottom: 22 }}>
+      <Pressable onPress={onBack}><Text style={s.back}>‹  My tickets</Text></Pressable>
+      {ticket.status === 'RAISED' ? <>
+        <View style={s.ticketHeading}><Text style={s.hint}>New ticket {ticket.ticketNo}</Text><Text style={[s.badgeText, s.priority]}>{ticket.priority || 'HIGH'}</Text></View>
+        <View style={s.countCircle}><Text style={s.countNumber}>{clock(remaining)}</Text><Text style={s.ticketMeta}>to accept</Text></View>
+        <Text style={s.machineTitle}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · raised by {ticket.raisedBy.user.name || ticket.raisedBy.user.email}</Text>
+        {photo ? <Image source={{ uri: `${API_URL}/tickets/${ticket.id}/photo/${photo.id}`, headers: { authorization: `Bearer ${token}` } }} style={s.photo} resizeMode="cover" /> : <View style={s.photoPlaceholder}><Text style={s.ticketMeta}>Photo from supervisor unavailable</Text></View>}
+        <View style={s.note}><Text style={s.noteText}>{ticket.description}</Text></View>
+      </> : ticket.status === 'ACCEPTED' ? <>
+        <Text style={s.machineTitle}>Diagnosis and ETA</Text><Text style={s.hint}>{ticket.asset.name} · {ticket.ticketNo}</Text>
+        <Text style={s.fieldLabel}>Likely cause</Text><View style={s.chips}>{['Electrical', 'Mechanical', 'Hydraulic', 'Software', 'Other'].map((item) => <Chip key={item} label={item} selected={cause === item} onPress={() => setCause(item)} />)}</View>
+        <Text style={s.fieldLabel}>What did you find?</Text><TextInput style={[s.input, s.finding]} multiline placeholder="Describe the issue and planned repair" placeholderTextColor={c.muted} value={finding} onChangeText={setFinding} />
+        <Text style={s.fieldLabel}>Estimated fix time</Text><View style={s.chips}>{[[15, '15 min'], [30, '30 min'], [60, '1 hr'], [120, '2 hr'], [0, 'Custom']].map(([value, label]) => <Chip key={String(value)} label={String(label)} selected={eta === value} onPress={() => setEta(Number(value))} />)}</View>
+        {eta === 0 && <TextInput style={s.input} keyboardType="number-pad" placeholder="Minutes" placeholderTextColor={c.muted} value={customEta} onChangeText={setCustomEta} />}
+        <Pressable style={s.toggle} onPress={() => setSpare((value) => !value)}><Text style={s.noteText}>Spare part needed</Text><Text style={[s.noteText, { color: c.yellow }]}>{spare ? 'Yes' : 'No'}</Text></Pressable>
+        <Text style={s.hint}>The supervisor and owner will see the ETA when you start the timer.</Text>
+      </> : <>
+        <View style={s.ticketHeading}><Text style={s.hint}>{ticket.ticketNo} · {ticket.asset.name}</Text><Text style={[s.badgeText, { color: c.blue }]}>{ticket.status === 'REPAIR_IN_PROGRESS' ? 'IN REPAIR' : ticket.status === 'RESOLVED_BY_TECH' ? 'AWAITING SUPERVISOR' : 'DONE'}</Text></View>
+        {ticket.status === 'REPAIR_IN_PROGRESS' && <><Text style={[s.hint, { textAlign: 'center', marginTop: 28 }]}>Time left to fix</Text><Text style={s.repairCountdown}>{clock(remaining)}</Text><Text style={[s.hint, { textAlign: 'center' }]}>{ticket.etaAt ? `Machine back by ${new Date(ticket.etaAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'ETA pending'}</Text>
+        <View style={s.progressTrack}><View style={[s.progressBar, { width: `${progress}%`, backgroundColor: remaining > 0 ? c.blue : c.yellow }]} /></View></>}
+        <View style={s.note}><Text style={s.ticketName}>Diagnosis</Text><Text style={s.noteText}>{ticket.diagnosis || 'No diagnosis recorded'}</Text></View>
+        <View style={s.note}><Text style={s.ticketName}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.noteText}>{new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  {event.type.replaceAll('_', ' ').toLowerCase()}</Text>)}</View>
+        {revising && <TextInput style={s.input} keyboardType="number-pad" placeholder="New ETA in minutes" placeholderTextColor={c.muted} value={revisedEta} onChangeText={setRevisedEta} />}
+      </>}
+    </ScrollView>
+    {ticket.status === 'RAISED' ? <View><Button label={busy ? 'Accepting…' : 'Accept ticket'} color={c.green} disabled={busy} onPress={onAccept} /><Pressable onPress={onBack} style={s.secondaryLink}><Text style={s.hint}>Can't take this one</Text></Pressable></View> : ticket.status === 'ACCEPTED' ? <Button label={busy ? 'Starting…' : 'Start repair timer'} disabled={busy || finding.trim().length < 5 || !Number.isInteger(minutes) || minutes < 1} onPress={() => onDiagnose(`[${cause}] ${finding.trim()} Spare part needed: ${spare ? 'Yes' : 'No'}.`, minutes)} /> : ticket.status === 'REPAIR_IN_PROGRESS' ? <View><Button label={revising ? 'Save revised ETA' : 'Revise ETA'} color={c.panel} disabled={busy || revising && (!Number.isInteger(Number(revisedEta)) || Number(revisedEta) < 1)} onPress={() => { if (revising) { onRevise(Number(revisedEta)); setRevising(false); } else setRevising(true); }} /><Button label={busy ? 'Updating…' : 'Mark resolved'} color={c.green} disabled={busy} onPress={onResolve} /></View> : <Button label="Back to my tickets" color={c.panel} onPress={onBack} />}
+  </View>;
+}
+
+const s = {
+  screen: { flex: 1, backgroundColor: c.bg } as const,
+  topBar: { height: 54, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: c.line, flexDirection: 'row' as const, justifyContent: 'space-between' as const, alignItems: 'center' as const },
+  topIdentity: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 9 }, logo: { width: 28, height: 28, borderRadius: 6, backgroundColor: c.panel },
+  topTitle: { color: c.white, fontSize: 17, fontWeight: '700' as const }, topAction: { color: c.muted, fontWeight: '700' as const },
+  scroll: { flex: 1, paddingHorizontal: 15 }, greeting: { color: c.white, fontSize: 17, fontWeight: '800' as const, marginTop: 20, marginBottom: 12 },
+  tabs: { flexDirection: 'row' as const, gap: 5 }, tab: { flex: 1, alignItems: 'center' as const, borderRadius: 8, paddingVertical: 10, backgroundColor: c.panel }, tabSelected: { backgroundColor: c.yellow }, tabText: { color: c.white, fontWeight: '700' as const, fontSize: 12 }, tabTextSelected: { color: c.bg },
+  hint: { color: c.muted, fontSize: 12, marginTop: 10 }, error: { color: '#ff8f98', marginTop: 12 }, empty: { color: c.muted, marginTop: 22 },
+  ticketRow: { backgroundColor: c.panel, borderRadius: 11, padding: 13, marginTop: 12, flexDirection: 'row' as const, alignItems: 'center' as const, gap: 8 }, ticketName: { color: c.white, fontSize: 14, fontWeight: '800' as const }, ticketMeta: { color: c.muted, fontSize: 11, marginTop: 3 }, badge: { borderRadius: 20, paddingHorizontal: 9, paddingVertical: 6 }, badgeText: { color: c.bg, fontWeight: '800' as const, fontSize: 11 },
+  sectionTitle: { color: c.muted, fontSize: 12, marginTop: 22 }, metrics: { flexDirection: 'row' as const, gap: 8, marginTop: 16 }, metric: { flex: 1, backgroundColor: c.panel, padding: 14, borderRadius: 10 }, metricNumber: { color: c.white, fontSize: 20, fontWeight: '800' as const },
+  detail: { flex: 1, paddingHorizontal: 15, paddingBottom: 10 }, back: { color: c.muted, paddingVertical: 10 }, ticketHeading: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, alignItems: 'center' as const }, priority: { color: c.bg, backgroundColor: c.yellow, padding: 5, borderRadius: 10 },
+  countCircle: { width: 112, height: 112, borderRadius: 56, borderWidth: 7, borderColor: c.yellow, alignSelf: 'center' as const, alignItems: 'center' as const, justifyContent: 'center' as const, marginVertical: 18 }, countNumber: { color: c.white, fontSize: 30, fontWeight: '900' as const }, machineTitle: { color: c.white, fontSize: 19, fontWeight: '800' as const, marginTop: 14 },
+  photo: { height: 175, width: '100%' as const, borderRadius: 11, marginTop: 18 }, photoPlaceholder: { height: 175, borderRadius: 11, marginTop: 18, backgroundColor: c.panel2, justifyContent: 'center' as const, alignItems: 'center' as const }, note: { backgroundColor: c.panel, padding: 13, borderRadius: 11, marginTop: 11 }, noteText: { color: c.white, fontSize: 12, lineHeight: 18, marginTop: 3 },
+  button: { borderRadius: 10, minHeight: 49, justifyContent: 'center' as const, alignItems: 'center' as const, marginTop: 9 }, buttonText: { color: c.bg, fontWeight: '800' as const, fontSize: 14 }, secondaryLink: { alignItems: 'center' as const, paddingVertical: 13 },
+  fieldLabel: { color: c.white, fontSize: 12, fontWeight: '700' as const, marginTop: 22, marginBottom: 9 }, chips: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6 }, chip: { backgroundColor: c.panel, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 }, chipText: { color: c.white, fontSize: 12, fontWeight: '700' as const }, input: { backgroundColor: c.panel, borderRadius: 10, padding: 13, color: c.white, minHeight: 48 }, finding: { minHeight: 100, textAlignVertical: 'top' as const }, toggle: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, backgroundColor: c.panel, borderRadius: 9, padding: 13, marginTop: 14 },
+  repairCountdown: { color: c.white, fontSize: 58, fontWeight: '900' as const, textAlign: 'center' as const, marginTop: 2 }, progressTrack: { height: 7, backgroundColor: c.panel2, borderRadius: 5, marginTop: 26, marginBottom: 8 }, progressBar: { height: 7, borderRadius: 5 },
+};

@@ -1,0 +1,14 @@
+{
+  "name": "maintenance-platform",
+  "private": true,
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "dev": "corepack pnpm --parallel --filter @maintenance/api --filter @maintenance/web dev",
+    "build": "corepack pnpm -r build",
+    "lint": "corepack pnpm -r lint",
+    "test": "corepack pnpm -r test",
+    "db:generate": "corepack pnpm --filter @maintenance/api prisma:generate",
+    "db:migrate": "corepack pnpm --filter @maintenance/api prisma:migrate",
+    "db:seed": "corepack pnpm --filter @maintenance/api prisma:seed"
+  }
+}
