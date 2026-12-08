@@ -19,11 +19,10 @@ Clone the repository on the VPS and create the private configuration file:
 ```sh
 git clone https://github.com/BeeYonix/Maintenance-App.git /opt/maintenance-platform
 cd /opt/maintenance-platform
-cp deploy.env.example .env.production
-chmod 600 .env.production
+sh init-vps-env.sh
 ```
 
-Generate separate secrets with `openssl rand -hex 32` and replace every placeholder in `.env.production`. The PostgreSQL and MinIO passwords should be hexadecimal, because the PostgreSQL password is interpolated into a URL. Set `SMTP_URL` and `MAIL_FROM` to a working sender for verification and invitation emails. Do not put credentials in Git or chat.
+The script generates separate random secrets and refuses to overwrite an existing `.env.production`. Set `SMTP_URL` and `MAIL_FROM` to a working sender for verification and invitation emails. Do not put credentials in Git or chat.
 
 ## Start services
 
