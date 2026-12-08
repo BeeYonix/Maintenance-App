@@ -39,7 +39,7 @@ async function bootstrap() {
   const allowedOrigins = new Set((process.env.CORS_ORIGINS ?? process.env.WEB_ORIGIN ?? 'http://localhost:5173').split(',').map((origin) => origin.trim()).filter(Boolean));
   app.enableCors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: true });
   app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
-  app.use('/api/auth', rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }));
+  app.use(['/api/auth/login', '/api/auth/register-organization', '/api/auth/forgot-password', '/api/auth/reset-password'], rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }));
   app.useGlobalFilters(new ApiExceptionFilter());
   app.setGlobalPrefix('api');
   await app.listen(Number(process.env.PORT ?? 3000));
