@@ -34,6 +34,7 @@ z.object({
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.use(helmet());
   const allowedOrigins = new Set((process.env.CORS_ORIGINS ?? process.env.WEB_ORIGIN ?? 'http://localhost:5173').split(',').map((origin) => origin.trim()).filter(Boolean));
   app.enableCors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: true });
