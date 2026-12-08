@@ -11,3 +11,4 @@ coverage
 .expo
 .turbo
 apps/api/prisma/generated
+apps/mobile/android/
