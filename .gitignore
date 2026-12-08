@@ -2,6 +2,8 @@ node_modules
 .pnpm-store/
 dist
 .env
+.env.production
+backups/
 .env.*.local
 coverage
 .tsbuildinfo

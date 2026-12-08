@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+node_modules
+**/node_modules
+.pnpm-store
+**/dist
+**/.expo
+**/*.tsbuildinfo
+coverage
+backups
