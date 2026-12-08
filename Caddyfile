@@ -1,14 +1,6 @@
-{$WEB_DOMAIN} {
+:80 {
 	root * /srv
 	encode zstd gzip
 	try_files {path} /index.html
 	file_server
-}
-
-{$API_DOMAIN} {
-	reverse_proxy api:3000
-}
-
-{$FILES_DOMAIN} {
-	reverse_proxy minio:9000
 }

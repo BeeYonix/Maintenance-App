@@ -35,6 +35,8 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
     volumes:
       - minio_data:/data
+    ports:
+      - "127.0.0.1:9002:9000"
 
   minio-init:
     image: docker.io/pgsty/mc:RELEASE.2026-11-12T00-00-00Z
@@ -56,6 +58,8 @@ services:
       args:
         VITE_API_URL: https://${API_DOMAIN:?Set API_DOMAIN}/api
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:3002:3000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,21 +93,11 @@ services:
     depends_on:
       - api
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      WEB_DOMAIN: ${WEB_DOMAIN:?Set WEB_DOMAIN}
-      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN}
-      FILES_DOMAIN: ${FILES_DOMAIN:?Set FILES_DOMAIN}
+      - "127.0.0.1:8088:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
 
 volumes:
   postgres_data:
   redis_data:
   minio_data:
-  caddy_data:
-  caddy_config:

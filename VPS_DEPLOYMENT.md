@@ -1,6 +1,6 @@
 # Hostinger VPS deployment
 
-This deployment runs PostgreSQL, Redis, MinIO, the API, and the web dashboard on one VPS. Only Caddy exposes ports 80 and 443. Keep `.env.production` on the VPS and out of Git.
+This deployment runs PostgreSQL, Redis, MinIO, the API, and the web dashboard on one VPS. The existing ERP owns Nginx ports 80 and 443; the maintenance containers bind only to loopback ports 3002, 8088, and 9002. Keep `.env.production` on the VPS and out of Git.
 
 ## DNS
 
@@ -12,7 +12,7 @@ Point these A records to the VPS IPv4 address before starting Caddy:
 
 ## Server preparation
 
-Install Docker Engine and the Compose plugin on the VPS if they are absent. Allow inbound TCP 22, 80, and 443 and UDP 443 in the VPS firewall. Do not expose PostgreSQL, Redis, or MinIO ports.
+Install Docker Engine and the Compose plugin on the VPS if they are absent. Allow inbound TCP 22, 80, and 443 in the VPS firewall. Do not expose PostgreSQL, Redis, or MinIO ports.
 
 Clone the repository on the VPS and create the private configuration file:
 
@@ -40,14 +40,14 @@ docker compose --env-file .env.production -f compose.prod.yml run --rm api corep
 
 For an existing local organization, restore a PostgreSQL dump into the empty VPS database instead. Preserve the local Docker volumes until organization, ticket, and asset counts match. Copy the local MinIO bucket contents before testing ticket photos and logos. Do not seed demo accounts into the migrated database.
 
-Start the API and HTTPS proxy:
+Start the API and web container:
 
 ```sh
 docker compose --env-file .env.production -f compose.prod.yml up -d --build api caddy
 docker compose --env-file .env.production -f compose.prod.yml ps
 ```
 
-The dashboard is at `https://maintenance.avtlgrp.com` and the API is at `https://api.maintenance.avtlgrp.com/api`. Caddy obtains HTTPS certificates once DNS points to the VPS and ports 80 and 443 are reachable.
+Add `nginx.maintenance.conf` to `/etc/nginx/sites-enabled/`, validate with `nginx -t`, and reload Nginx. Once DNS points to the VPS, obtain HTTPS certificates with `certbot --nginx` for the three maintenance hostnames. Do not replace or edit the existing ERP server block. The dashboard is at `https://maintenance.avtlgrp.com` and the API is at `https://api.maintenance.avtlgrp.com/api`.
 
 ## Updates
 
