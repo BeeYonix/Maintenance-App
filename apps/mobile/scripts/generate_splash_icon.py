@@ -15,3 +15,14 @@ font = ImageFont.truetype(str(font_path), 250)
 draw.text((512, 512), 'M', anchor='mm', font=font, fill='#111827', stroke_width=1)
 image.save(target)
 print(target)
+
+# Launcher artwork uses a larger mark so it remains legible on the home screen.
+for filename, background in [('app-icon.png', '#0B1220'), ('adaptive-icon.png', (0, 0, 0, 0))]:
+    icon = Image.new('RGBA', (1024, 1024), background)
+    art = ImageDraw.Draw(icon)
+    art.rounded_rectangle((172, 172, 852, 852), radius=183, fill='#FBBF24')
+    large_font = ImageFont.truetype(str(font_path), 425)
+    art.text((512, 512), 'M', anchor='mm', font=large_font, fill='#111827', stroke_width=1)
+    icon_target = target.parent / filename
+    icon.save(icon_target)
+    print(icon_target)
