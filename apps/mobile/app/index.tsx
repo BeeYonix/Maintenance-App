@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as Notifications from 'expo-notifications';
+import * as SplashScreen from 'expo-splash-screen';
 import * as Device from 'expo-device';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
@@ -13,6 +14,8 @@ import { useAlertsFeed, useBrokenMachines, useDashboardSocket, useDashboardSumma
 import { TechnicianWorkspace } from './TechnicianWorkspace';
 import { SupervisorWorkspace } from './SupervisorWorkspace';
 import { AuthScreenLayout } from '../src/components/auth/AuthScreenLayout';
+import { AppOpenAnimation } from '../src/features/boot/AppOpenAnimation';
+import { LoaderScreen } from '../src/features/boot/LoaderScreen';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
 const queryClient = new QueryClient();
@@ -34,11 +37,23 @@ async function storedTokens(): Promise<Tokens | null> { const value = await stor
 function App() {
   const [tokens, setTokens] = React.useState<Tokens | null>(null);
   const [booted, setBooted] = React.useState(false);
+  const [bootError, setBootError] = React.useState(false);
+  const [retryBoot, setRetryBoot] = React.useState(0);
+  const [introDone, setIntroDone] = React.useState(false);
+  const [animationEnded, setAnimationEnded] = React.useState(false);
+  const [showLoader, setShowLoader] = React.useState(false);
+  const [slowBoot, setSlowBoot] = React.useState(false);
+  const launchParams = useLocalSearchParams();
+  const skipIntro = Object.keys(launchParams).length > 0 || Boolean(Notifications.getLastNotificationResponse()?.notification.request.content.data?.ticketId);
+  React.useEffect(() => { if (skipIntro && booted) void SplashScreen.hideAsync(); }, [skipIntro, booted]);
   const [locked, setLocked] = React.useState(false);
   const [ownerUnlocked, setOwnerUnlocked] = React.useState(false);
-  React.useEffect(() => { void storedTokens().then((value) => { setTokens(value); setBooted(true); }); }, []);
+  React.useEffect(() => { let live = true; void storedTokens().then((value) => { if (live) { setTokens(value); setBooted(true); setBootError(false); } }).catch(() => { if (live) setBootError(true); }); return () => { live = false; }; }, [retryBoot]);
+  React.useEffect(() => { if (booted) return; const timer = setTimeout(() => setSlowBoot(true), 10_000); return () => clearTimeout(timer); }, [booted, retryBoot]);
+  React.useEffect(() => { if (!animationEnded || booted) return; const timer = setTimeout(() => setShowLoader(true), 3_000); return () => clearTimeout(timer); }, [animationEnded, booted]);
   React.useEffect(() => { if (tokens) void storeTokens(tokens); }, [tokens]);
-  if (!booted) return <Center><ActivityIndicator /></Center>;
+  if (!skipIntro && !introDone && !showLoader && !bootError && !slowBoot) return <AppOpenAnimation ready={booted} onFinish={() => setIntroDone(true)} onAnimationEnd={() => setAnimationEnded(true)} />;
+  if (!booted) return <LoaderScreen hideNativeSplash={skipIntro} error={bootError || slowBoot} onRetry={() => { setBootError(false); setSlowBoot(false); setRetryBoot((value) => value + 1); }} />;
   if (!tokens) return <Auth onTokens={(value) => { setOwnerUnlocked(false); setTokens(value); }} />;
   if (locked) return <Unlock onUnlock={() => { setOwnerUnlocked(true); setLocked(false); }} onSignOut={() => { setOwnerUnlocked(false); setTokens(null); void storeTokens(null); }} />;
   return <Workspace tokens={tokens} setTokens={setTokens} ownerUnlocked={ownerUnlocked} onLock={() => setLocked(true)} onSignOut={() => { setOwnerUnlocked(false); setTokens(null); void storeTokens(null); }} />;
@@ -108,7 +123,7 @@ function Workspace({ tokens: initialTokens, setTokens, ownerUnlocked, onLock, on
   const allowed = me ? roleTabsFor(me.role) : [];
   async function signOut() { await storeTokens(null); onSignOut(); }
   const socket = React.useMemo(() => connectPlatformSocket(API_URL, tokens.accessToken), [tokens.accessToken]); React.useEffect(() => { return () => { socket.disconnect(); }; }, [socket]); useDashboardSocket(socket, queryClient);
-  if (!me) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#111827', padding: 24 }}>{identityError ? <><Text style={{ color: '#F9FAFB', textAlign: 'center', marginBottom: 16 }}>{identityError}</Text><Pressable accessibilityRole="button" onPress={() => setIdentityRetry((value) => value + 1)} style={{ backgroundColor: '#FBBF24', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 14 }}><Text style={{ color: '#111827', fontWeight: '700' }}>Try again</Text></Pressable></> : <><ActivityIndicator color="#FBBF24" /><Text style={{ color: '#F9FAFB', marginTop: 14 }}>Opening workspace...</Text></>}</View>;
+  if (!me) return <LoaderScreen error={Boolean(identityError)} onRetry={() => setIdentityRetry((value) => value + 1)} />;
   const child = deepTicket ? <TicketDetail ticket={deepTicket} title={deepTicket.ticketNo} onClose={() => setDeepTicket(null)} call={call} /> : tab === 'Dashboard' ? <DashboardScreen call={call} siteId={siteId} sites={sites} token={tokens.accessToken} membershipId={me?.membershipId ?? ''} /> : tab === 'Approvals' ? <ApprovalsScreen call={call} membershipId={me?.membershipId ?? ''} /> : tab === 'Alerts' ? <AlertsScreen call={call} token={tokens.accessToken} /> : tab === 'Tickets' ? <TicketsScreen call={call} me={me} siteId={siteId} mode={tab} /> : <MoreScreen call={call} me={me} sites={sites} pushStatus={pushStatus} onLock={onLock} onSignOut={() => void signOut()} />;
   if (me?.role === 'SUPERVISOR') return <SupervisorWorkspace call={call} token={tokens.accessToken} sites={sites} siteId={siteId} membershipId={me.membershipId} pushStatus={pushStatus} logoSource={branding?.hasLogo ? { uri: `${API_URL}/organization/branding/logo?v=${branding.logoVersion ?? ""}`, headers: { authorization: `Bearer ${tokens.accessToken}` } } : undefined} deepTicketId={deepTicket?.id} onClearDeepTicket={() => setDeepTicket(null)} onSignOut={() => void signOut()} />;
   if (me?.role === 'TECHNICIAN') return <TechnicianWorkspace call={call} socket={socket} token={tokens.accessToken} siteId={siteId} sites={sites} membershipId={me.membershipId} pushStatus={pushStatus} logoSource={branding?.hasLogo ? { uri: `${API_URL}/organization/branding/logo?v=${branding.logoVersion ?? ""}`, headers: { authorization: `Bearer ${tokens.accessToken}` } } : undefined} deepTicketId={deepTicket?.id} onClearDeepTicket={() => setDeepTicket(null)} onSignOut={() => void signOut()} />;
