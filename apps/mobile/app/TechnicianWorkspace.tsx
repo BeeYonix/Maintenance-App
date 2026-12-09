@@ -2,6 +2,9 @@ import React from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TechnicianSettings } from './TechnicianSettings';
+import { TechnicianTicketPopup } from './TechnicianTicketPopup';
+import * as Haptics from 'expo-haptics';
+import type { PlatformSocket } from '@maintenance/api-client';
 
 type Ticket = {
   id: string; ticketNo: string; status: string; description: string; priority?: string; createdAt: string; acceptedAt: string | null; resolvedAt: string | null;
@@ -30,7 +33,7 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[s.chip, selected && { backgroundColor: c.yellow }]}><Text style={[s.chipText, selected && { color: c.bg }]}>{label}</Text></Pressable>;
 }
 
-export function TechnicianWorkspace({ call, token, siteId, sites, membershipId, name, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; token: string; siteId: string; sites: { id: string; name: string }[]; membershipId: string; name?: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
+export function TechnicianWorkspace({ call, socket, token, siteId, sites, membershipId, name, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; socket: PlatformSocket; token: string; siteId: string; sites: { id: string; name: string }[]; membershipId: string; name?: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
   const [tickets, setTickets] = React.useState<Ticket[]>([]);
   const [section, setSection] = React.useState<Section>('Incoming');
   const [selected, setSelected] = React.useState<Ticket | null>(null);
@@ -41,17 +44,29 @@ export function TechnicianWorkspace({ call, token, siteId, sites, membershipId, 
   const [offset, setOffset] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [alertQueue, setAlertQueue] = React.useState<Ticket[]>([]);
+  const [alertBusy, setAlertBusy] = React.useState(false);
+  const [alertError, setAlertError] = React.useState('');
+  const seenAlerts = React.useRef(new Set<string>());
+  const acceptingAlert = React.useRef(false);
 
   const load = React.useCallback(async () => {
     try {
       const result = await call<List>('/tickets?limit=100');
       setOffset(Date.parse(result.serverTime) - Date.now());
-      setTickets(result.items.filter((ticket) => !siteId || ticket.site.id === siteId));
+      const visible = result.items.filter((ticket) => !siteId || ticket.site.id === siteId);
+      setTickets(visible);
+      const raised = result.items.filter((ticket) => ticket.status === 'RAISED');
+      const fresh = raised.filter((ticket) => Date.parse(ticket.acceptDeadlineAt) > Date.parse(result.serverTime) && !seenAlerts.current.has(`${ticket.id}:${ticket.acceptDeadlineAt}`));
+      fresh.forEach((ticket) => seenAlerts.current.add(`${ticket.id}:${ticket.acceptDeadlineAt}`));
+      const priority = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 } as Record<string, number>;
+      setAlertQueue((current) => [...current.filter((ticket) => raised.some((item) => item.id === ticket.id)), ...fresh].sort((a, b) => (priority[b.priority ?? 'MEDIUM'] ?? 2) - (priority[a.priority ?? 'MEDIUM'] ?? 2)));
       setError('');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load tickets'); }
     finally { setLoading(false); setRefreshing(false); }
   }, [call, siteId]);
   React.useEffect(() => { void load(); const timer = setInterval(() => void load(), 5_000); return () => clearInterval(timer); }, [load]);
+  React.useEffect(() => { const onTicket = (event: string) => { if (event === 'ticket.created' || event === 'ticket.reopened') void load(); }; socket.onAny(onTicket); return () => { socket.offAny(onTicket); }; }, [socket, load]);
   React.useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   React.useEffect(() => { if (deepTicketId) void call<Ticket>(`/tickets/${deepTicketId}`).then(setSelected).catch(() => undefined); }, [deepTicketId, call]);
 
@@ -71,6 +86,23 @@ export function TechnicianWorkspace({ call, token, siteId, sites, membershipId, 
     catch (cause) { Alert.alert('Could not open ticket', cause instanceof Error ? cause.message : 'Request failed'); }
   };
   const close = () => { setSelected(null); onClearDeepTicket(); };
+  const dismissAlert = () => { setAlertQueue((current) => current.slice(1)); setAlertError(''); };
+  const alertTicket = alertQueue[0] ?? null;
+  React.useEffect(() => { if (!alertTicket || Date.parse(alertTicket.acceptDeadlineAt) > now + offset) return; const timer = setTimeout(dismissAlert, 1500); return () => clearTimeout(timer); }, [alertTicket?.id, now, offset]);
+  const acceptAlert = async () => {
+    if (!alertTicket || acceptingAlert.current) return;
+    acceptingAlert.current = true;
+    setAlertBusy(true); setAlertError('');
+    try {
+      const updated = await call<Ticket>(`/tickets/${alertTicket.id}/accept`, { method: 'POST' });
+      dismissAlert(); setSelected(updated); setSection('Active'); setSettingsOpen(false);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      void load();
+    } catch (cause) {
+      if ((cause as { status?: number }).status === 409) { dismissAlert(); Alert.alert('Ticket already taken'); void load(); }
+      else setAlertError(cause instanceof Error ? cause.message : 'Could not accept ticket');
+    } finally { acceptingAlert.current = false; setAlertBusy(false); }
+  };
   const perform = async (path: string, body?: object, method: 'POST' | 'PATCH' = 'POST') => {
     if (!selected || busy) return;
     setBusy(true);
@@ -94,6 +126,7 @@ export function TechnicianWorkspace({ call, token, siteId, sites, membershipId, 
       {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
       <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
     </ScrollView>}
+    <TechnicianTicketPopup ticket={alertTicket} token={token} serverNow={now + offset} busy={alertBusy} error={alertError} onAccept={() => void acceptAlert()} onDetails={() => { if (alertTicket) void open(alertTicket); dismissAlert(); setSettingsOpen(false); }} onDismiss={dismissAlert} />
   </SafeAreaView>;
 }
 

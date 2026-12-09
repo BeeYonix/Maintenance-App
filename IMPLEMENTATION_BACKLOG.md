@@ -51,6 +51,7 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [x] Add supervisor ticket creation and close flows, technician acceptance/diagnosis/resolution flows, and monitoring views for other roles.
 - [x] Add SecureStore token handling, push registration/deep links, owner biometric lock, offline site/asset/dashboard caches, foreground resync, and shared role/countdown/routing tests.
 - [ ] Run on physical iOS/Android devices to verify camera, push permissions/delivery, Face ID/biometrics, notification channels, and background/resume behavior.
+- [ ] Configure Android push delivery before adding locked-screen ticket alerts; this needs an Expo project and Firebase credentials. The foreground technician popup and default alert sound are implemented in source, but still need a rebuilt APK and device verification.
 - [ ] Replace the placeholder EAS project ID and provide device EAS credentials before building a distributable development client.
 - [ ] Re-run the full mobile ticket flow against the local PostgreSQL, Redis, and S3-compatible storage stack; verify from a device using a LAN-reachable API URL.
 - [ ] Add native component tests for ticket screens and accessibility checks; current tests cover shared role navigation, countdown correction, and notification routing.
