@@ -3,7 +3,7 @@ import { AccessibilityInfo, ActivityIndicator, Image, Modal, Pressable, ScrollVi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { cancelAnimation, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
-import * as Notifications from 'expo-notifications';
+import { useAudioPlayer } from 'expo-audio';
 
 export type IncomingAlertTicket = {
   id: string; ticketNo: string; priority?: string; description: string; createdAt: string; acceptDeadlineAt: string;
@@ -25,6 +25,7 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, error, o
   const [reduceMotion, setReduceMotion] = React.useState(false);
   const [now, setNow] = React.useState(serverNow);
   const soundedTicket = React.useRef('');
+  const alertSound = useAudioPlayer(require('../assets/ticket-alert.wav'));
   React.useEffect(() => { void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion); }, []);
   React.useEffect(() => {
     if (!ticket) return;
@@ -37,14 +38,13 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, error, o
       soundedTicket.current = `${ticket.id}:${ticket.acceptDeadlineAt}`;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
       void (async () => {
-        await Notifications.setNotificationChannelAsync('TicketAlerts', { name: 'New maintenance tickets', importance: Notifications.AndroidImportance.MAX, sound: 'default', vibrationPattern: [0, 300, 150, 300] });
-        const permission = await Notifications.getPermissionsAsync();
-        if (permission.granted) await Notifications.scheduleNotificationAsync({ content: { title: 'New breakdown', body: `${ticket.asset.name} needs attention at ${ticket.site.name}`, sound: 'default', data: { ticketId: ticket.id } }, trigger: { channelId: 'TicketAlerts' } });
-      })().catch(() => undefined);
+        await alertSound.seekTo(0);
+        alertSound.play();
+      })().catch((cause) => console.warn('Ticket alert sound failed', cause));
       void AccessibilityInfo.announceForAccessibility(`New breakdown. ${ticket.asset.name}. ${Math.max(0, Math.ceil((Date.parse(ticket.acceptDeadlineAt) - serverNow) / 1000))} seconds to accept.`);
     }
     return () => { clearInterval(timer); cancelAnimation(pulse); };
-  }, [ticket?.id, ticket?.acceptDeadlineAt, reduceMotion]);
+  }, [ticket?.id, ticket?.acceptDeadlineAt, reduceMotion, alertSound]);
   React.useEffect(() => { if (ticket) setNow(serverNow); }, [serverNow]);
   const cardStyle = useAnimatedStyle(() => ({ opacity: entrance.value, transform: [{ translateY: interpolate(entrance.value, [0, 1], [60, 0]) }] }));
   const pulseStyle = useAnimatedStyle(() => ({ opacity: interpolate(pulse.value, [0, 1], [0.5, 0]), transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 1.5]) }] }));
