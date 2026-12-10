@@ -54,6 +54,7 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [ ] Configure Android push delivery before adding locked-screen ticket alerts; this needs an Expo project and Firebase credentials. The foreground technician popup and default alert sound are included in the 0.1.1 APK, but still need device verification.
 - [ ] Complete physical Android verification of the 0.1.1 APK. The user reported the app works, but the foreground technician popup is silent; retest the bundled sound after the next APK build.
 - [ ] Rebuild the Android APK after the remaining requested changes. Foreground technician alerts now loop a bundled buzzer in source (version 0.1.2) until acceptance or the 60-second deadline; the published 0.1.1 APK still uses Android's notification channel for sound.
+- [ ] Replace the generated technician buzzer with the licensed "Factory Buzzer Long Ring" audio after the user supplies its WAV or MP3 file; do not bundle audio ripped from the YouTube reference.
 - [ ] Replace the placeholder EAS project ID and provide device EAS credentials before building a distributable development client.
 - [ ] Re-run the full mobile ticket flow against the local PostgreSQL, Redis, and S3-compatible storage stack; verify from a device using a LAN-reachable API URL.
 - [ ] Add native component tests for ticket screens and accessibility checks; current tests cover shared role navigation, countdown correction, and notification routing.
