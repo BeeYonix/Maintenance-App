@@ -4,7 +4,7 @@ import struct
 import wave
 
 rate = 22050
-duration = 0.9
+duration = 0.5
 path = Path(__file__).resolve().parents[1] / 'assets' / 'ticket-alert.wav'
 path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -15,11 +15,8 @@ with wave.open(str(path), 'wb') as sound:
     samples = []
     for frame in range(int(rate * duration)):
         second = frame / rate
-        pulse = int(second / 0.3)
-        phase = second % 0.3
-        envelope = min(1, phase / 0.012, (0.22 - phase) / 0.035) if phase < 0.22 else 0
-        frequency = 880 if pulse != 1 else 660
-        samples.append(int(12000 * max(0, envelope) * sin(2 * pi * frequency * second)))
+        buzz = 0.55 + 0.35 * sin(2 * pi * 12 * second)
+        samples.append(int(10000 * buzz * sin(2 * pi * 720 * second)))
     sound.writeframes(struct.pack(f'<{len(samples)}h', *samples))
 
 with wave.open(str(path), 'rb') as sound:

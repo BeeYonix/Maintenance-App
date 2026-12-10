@@ -1,9 +1,10 @@
 import React from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TechnicianSettings } from './TechnicianSettings';
 import { TechnicianTicketPopup } from './TechnicianTicketPopup';
 import * as Haptics from 'expo-haptics';
+import { useAudioPlayer } from 'expo-audio';
 import type { PlatformSocket } from '@maintenance/api-client';
 
 type Ticket = {
@@ -47,6 +48,8 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   const [alertQueue, setAlertQueue] = React.useState<Ticket[]>([]);
   const [alertBusy, setAlertBusy] = React.useState(false);
   const [alertError, setAlertError] = React.useState('');
+  const [foreground, setForeground] = React.useState(AppState.currentState === 'active');
+  const alertSound = useAudioPlayer(require('../assets/ticket-alert.wav'));
   const seenAlerts = React.useRef(new Set<string>());
   const acceptingAlert = React.useRef(false);
 
@@ -66,11 +69,21 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     finally { setLoading(false); setRefreshing(false); }
   }, [call, siteId]);
   React.useEffect(() => { void load(); const timer = setInterval(() => void load(), 5_000); return () => clearInterval(timer); }, [load]);
-  React.useEffect(() => { const onTicket = (event: string) => { if (event === 'ticket.created' || event === 'ticket.reopened') void load(); }; socket.onAny(onTicket); return () => { socket.offAny(onTicket); }; }, [socket, load]);
+  React.useEffect(() => { const onTicket = (event: string) => { if (event === 'ticket.created' || event === 'ticket.reopened' || event === 'ticket.accepted') void load(); }; socket.onAny(onTicket); return () => { socket.offAny(onTicket); }; }, [socket, load]);
   React.useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  React.useEffect(() => { const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active')); return () => subscription.remove(); }, []);
   React.useEffect(() => { if (deepTicketId) void call<Ticket>(`/tickets/${deepTicketId}`).then(setSelected).catch(() => undefined); }, [deepTicketId, call]);
 
   const incoming = tickets.filter((ticket) => ticket.status === 'RAISED');
+  const ringingTicket = incoming.find((ticket) => Date.parse(ticket.acceptDeadlineAt) > now + offset);
+  const shouldSound = foreground && !!ringingTicket;
+  React.useEffect(() => {
+    if (!shouldSound) { alertSound.pause(); return; }
+    let cancelled = false;
+    alertSound.loop = true;
+    void alertSound.seekTo(0).catch(() => undefined).then(() => { if (!cancelled) alertSound.play(); }).catch((cause) => console.warn('Ticket alert sound failed', cause));
+    return () => { cancelled = true; alertSound.pause(); };
+  }, [ringingTicket?.id, shouldSound, alertSound]);
   const active = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status));
   const done = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['RESOLVED_BY_TECH', 'CLOSED'].includes(ticket.status));
   const fixedThisWeek = done.filter((ticket) => ticket.resolvedAt && Date.parse(ticket.resolvedAt) >= now - 7 * 24 * 60 * 60_000).length;
@@ -95,6 +108,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     setAlertBusy(true); setAlertError('');
     try {
       const updated = await call<Ticket>(`/tickets/${alertTicket.id}/accept`, { method: 'POST' });
+      setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
       dismissAlert(); setSelected(updated); setSection('Active'); setSettingsOpen(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       void load();
@@ -108,6 +122,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     setBusy(true);
     try {
       const updated = await call<Ticket>(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
       setSelected(updated);
       await load();
       if (updated.status === 'CLOSED' || updated.status === 'RESOLVED_BY_TECH') { setSection('Done'); setSelected(null); Alert.alert('Repair completed', 'The supervisor has been notified.'); }
