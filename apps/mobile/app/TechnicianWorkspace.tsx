@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Alert, AppState, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Image, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, Vibration, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TechnicianSettings } from './TechnicianSettings';
 import { TechnicianTicketPopup } from './TechnicianTicketPopup';
@@ -36,6 +36,7 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
 
 export function TechnicianWorkspace({ call, socket, token, siteId, sites, membershipId, name, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; socket: PlatformSocket; token: string; siteId: string; sites: { id: string; name: string }[]; membershipId: string; name?: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
   const [tickets, setTickets] = React.useState<Ticket[]>([]);
+  const [unacceptedTickets, setUnacceptedTickets] = React.useState<Ticket[]>([]);
   const [section, setSection] = React.useState<Section>('Incoming');
   const [selected, setSelected] = React.useState<Ticket | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -60,7 +61,8 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
       const visible = result.items.filter((ticket) => !siteId || ticket.site.id === siteId);
       setTickets(visible);
       const raised = result.items.filter((ticket) => ticket.status === 'RAISED');
-      const fresh = raised.filter((ticket) => Date.parse(ticket.acceptDeadlineAt) > Date.parse(result.serverTime) && !seenAlerts.current.has(`${ticket.id}:${ticket.acceptDeadlineAt}`));
+      setUnacceptedTickets(raised);
+      const fresh = raised.filter((ticket) => !seenAlerts.current.has(`${ticket.id}:${ticket.acceptDeadlineAt}`));
       fresh.forEach((ticket) => seenAlerts.current.add(`${ticket.id}:${ticket.acceptDeadlineAt}`));
       const priority = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 } as Record<string, number>;
       setAlertQueue((current) => [...current.filter((ticket) => raised.some((item) => item.id === ticket.id)), ...fresh].sort((a, b) => (priority[b.priority ?? 'MEDIUM'] ?? 2) - (priority[a.priority ?? 'MEDIUM'] ?? 2)));
@@ -75,14 +77,15 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   React.useEffect(() => { if (deepTicketId) void call<Ticket>(`/tickets/${deepTicketId}`).then(setSelected).catch(() => undefined); }, [deepTicketId, call]);
 
   const incoming = tickets.filter((ticket) => ticket.status === 'RAISED');
-  const ringingTicket = incoming.find((ticket) => Date.parse(ticket.acceptDeadlineAt) > now + offset);
+  const ringingTicket = unacceptedTickets[0];
   const shouldSound = foreground && !!ringingTicket;
   React.useEffect(() => {
-    if (!shouldSound) { alertSound.pause(); return; }
+    if (!shouldSound) { alertSound.pause(); Vibration.cancel(); return; }
     let cancelled = false;
     alertSound.loop = true;
+    if (Platform.OS === 'android') Vibration.vibrate([0, 450, 250, 450, 900], true);
     void alertSound.seekTo(0).catch(() => undefined).then(() => { if (!cancelled) alertSound.play(); }).catch((cause) => console.warn('Ticket alert sound failed', cause));
-    return () => { cancelled = true; alertSound.pause(); };
+    return () => { cancelled = true; alertSound.pause(); Vibration.cancel(); };
   }, [ringingTicket?.id, shouldSound, alertSound]);
   const active = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status));
   const done = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['RESOLVED_BY_TECH', 'CLOSED'].includes(ticket.status));
@@ -101,13 +104,13 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   const close = () => { setSelected(null); onClearDeepTicket(); };
   const dismissAlert = () => { setAlertQueue((current) => current.slice(1)); setAlertError(''); };
   const alertTicket = alertQueue[0] ?? null;
-  React.useEffect(() => { if (!alertTicket || Date.parse(alertTicket.acceptDeadlineAt) > now + offset) return; const timer = setTimeout(dismissAlert, 1500); return () => clearTimeout(timer); }, [alertTicket?.id, now, offset]);
   const acceptAlert = async () => {
     if (!alertTicket || acceptingAlert.current) return;
     acceptingAlert.current = true;
     setAlertBusy(true); setAlertError('');
     try {
       const updated = await call<Ticket>(`/tickets/${alertTicket.id}/accept`, { method: 'POST' });
+      setUnacceptedTickets((current) => current.filter((ticket) => ticket.id !== updated.id));
       setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
       dismissAlert(); setSelected(updated); setSection('Active'); setSettingsOpen(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
@@ -122,6 +125,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     setBusy(true);
     try {
       const updated = await call<Ticket>(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (updated.status !== 'RAISED') setUnacceptedTickets((current) => current.filter((ticket) => ticket.id !== updated.id));
       setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
       setSelected(updated);
       await load();
@@ -137,7 +141,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
       <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => setSection(item)} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
       <Text style={s.hint}>{section === 'Incoming' ? 'Incoming: accept before the timer ends' : section === 'Active' ? 'Your accepted tickets and active repairs' : 'Repairs completed by you'}</Text>
       {error ? <Text style={s.error}>{error}</Text> : null}
-      {loading ? <ActivityIndicator color={c.yellow} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket) => <Pressable accessibilityRole="button" key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></Pressable>)}
+      {loading ? <ActivityIndicator color={c.yellow} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket) => <Pressable accessibilityRole="button" key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></Pressable>)}
       {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
       <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
     </ScrollView>}
