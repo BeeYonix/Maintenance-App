@@ -52,7 +52,8 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [x] Add SecureStore token handling, push registration/deep links, owner biometric lock, offline site/asset/dashboard caches, foreground resync, and shared role/countdown/routing tests.
 - [ ] Run on physical iOS/Android devices to verify camera, push permissions/delivery, Face ID/biometrics, notification channels, and background/resume behavior.
 - [ ] Configure Android push delivery before adding locked-screen ticket alerts; this needs an Expo project and Firebase credentials. The foreground technician popup and default alert sound are included in the 0.1.1 APK, but still need device verification.
-- [ ] Verify the 0.1.1 APK on a physical Android phone: M launcher icon, splash and robotic-arm intro, larger technician ticket cards, alert popup and sound, and update installation over 0.1.0.
+- [ ] Complete physical Android verification of the 0.1.1 APK. The user reported the app works, but the foreground technician popup is silent; retest the bundled sound after the next APK build.
+- [ ] Rebuild the Android APK after the remaining requested changes. Foreground technician alert playback now uses a bundled sound in source (version 0.1.2); the published 0.1.1 APK still uses Android's notification channel for sound.
 - [ ] Replace the placeholder EAS project ID and provide device EAS credentials before building a distributable development client.
 - [ ] Re-run the full mobile ticket flow against the local PostgreSQL, Redis, and S3-compatible storage stack; verify from a device using a LAN-reachable API URL.
 - [ ] Add native component tests for ticket screens and accessibility checks; current tests cover shared role navigation, countdown correction, and notification routing.
