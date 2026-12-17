@@ -21,10 +21,12 @@ import { DashboardController, DashboardService } from './dashboard';
 import { ApprovalsController, ApprovalsService, BillingController } from './approvals';
 import { SuperAdminController, SuperAdminGuard } from './admin';
 import { OrganizationBrandingController, OrganizationBrandingService } from './organization-branding';
+import { WhatsAppService } from './whatsapp.service';
+import { PhoneCodesService } from './phone-codes';
 
 @Module({
   imports: [JwtModule.register({})],
   controllers: [AuthController, SitesController, InvitationsController, UsersController, AssetsController, AssetCategoriesController, OrganizationSettingsController, OrganizationBrandingController, SiteSettingsController, TicketsController, NotificationsController, NotificationPreferencesController, DeviceTokensController, DashboardController, ApprovalsController, BillingController, SuperAdminController],
-  providers: [PrismaService, AuthService, SitesService, OwnersService, AssetsService, TicketsService, EmailService, NotificationService, NotificationsGateway, TicketQueueService, TicketTimersProcessor, DashboardService, ApprovalsService, OrganizationBrandingService, SuperAdminGuard, S3StorageService, { provide: StorageService, useExisting: S3StorageService }, AccessGuard, RolesGuard, OwnerGuard, SiteAccessGuard, PlanLimitsGuard],
+  providers: [PrismaService, AuthService, SitesService, OwnersService, AssetsService, TicketsService, EmailService, WhatsAppService, PhoneCodesService, NotificationService, NotificationsGateway, TicketQueueService, TicketTimersProcessor, DashboardService, ApprovalsService, OrganizationBrandingService, SuperAdminGuard, S3StorageService, { provide: StorageService, useExisting: S3StorageService }, AccessGuard, RolesGuard, OwnerGuard, SiteAccessGuard, PlanLimitsGuard],
 })
 export class AppModule {}

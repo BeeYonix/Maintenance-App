@@ -6,6 +6,13 @@ import { TechnicianTicketPopup } from './TechnicianTicketPopup';
 import * as Haptics from 'expo-haptics';
 import { useAudioPlayer } from 'expo-audio';
 import type { PlatformSocket } from '@maintenance/api-client';
+import { ScreenTransition } from '../src/motion/ScreenTransition';
+import { useNavigationLock } from '../src/motion/useNavigationLock';
+import { useAndroidBack } from '../src/motion/useAndroidBack';
+import { MotionPressable } from '../src/motion/Pressable';
+import { StaggerItem } from '../src/motion/StaggerItem';
+import { Skeleton } from '../src/motion/Skeleton';
+import type { TransitionPreset } from '../src/motion/transitions';
 
 type Ticket = {
   id: string; ticketNo: string; status: string; description: string; priority?: string; createdAt: string; acceptedAt: string | null; resolvedAt: string | null;
@@ -15,20 +22,20 @@ type Ticket = {
   raisedBy: { user: { name: string | null; email: string } };
   assignedTo: { id: string; user?: { name: string | null } } | null;
   attachments?: { id: string; url?: string }[];
-  events?: { type: string; createdAt: string }[];
+  events?: { type: string; createdAt: string; details?: { reason?: string; toTechnicianName?: string } }[];
 };
 type Call = <T,>(path: string, init?: RequestInit) => Promise<T>;
 type List = { items: Ticket[]; serverTime: string };
 type Section = 'Incoming' | 'Active' | 'Done';
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
-const c = { bg: '#101827', panel: '#202b3d', panel2: '#364153', white: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228', green: '#1bc965', blue: '#37c4fa', line: '#364152' };
+const c = { bg: '#111827', panel: '#202b3d', panel2: '#364153', white: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228', green: '#1bc965', blue: '#37c4fa', line: '#364152' };
 
 function clock(ms: number) {
   const total = Math.max(0, Math.ceil(ms / 1000));
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 function Button({ label, onPress, color = c.yellow, disabled = false }: { label: string; onPress: () => void; color?: string; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, { backgroundColor: color, opacity: disabled ? 0.5 : 1 }]}><Text style={s.buttonText}>{label}</Text></Pressable>;
+  return <MotionPressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, { backgroundColor: color, opacity: disabled ? 0.5 : 1 }]}><Text style={s.buttonText}>{label}</Text></MotionPressable>;
 }
 function Chip({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[s.chip, selected && { backgroundColor: c.yellow }]}><Text style={[s.chipText, selected && { color: c.bg }]}>{label}</Text></Pressable>;
@@ -36,6 +43,8 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
 
 export function TechnicianWorkspace({ call, socket, token, siteId, sites, membershipId, name, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; socket: PlatformSocket; token: string; siteId: string; sites: { id: string; name: string }[]; membershipId: string; name?: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
   const [tickets, setTickets] = React.useState<Ticket[]>([]);
+  const navigationLock = useNavigationLock();
+  const [motion, setMotion] = React.useState<{ preset: TransitionPreset; direction: 'forward' | 'back' }>({ preset: 'none', direction: 'forward' });
   const [unacceptedTickets, setUnacceptedTickets] = React.useState<Ticket[]>([]);
   const [section, setSection] = React.useState<Section>('Incoming');
   const [selected, setSelected] = React.useState<Ticket | null>(null);
@@ -48,6 +57,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [alertQueue, setAlertQueue] = React.useState<Ticket[]>([]);
   const [alertBusy, setAlertBusy] = React.useState(false);
+  const [alertClosing, setAlertClosing] = React.useState(false);
   const [alertError, setAlertError] = React.useState('');
   const [foreground, setForeground] = React.useState(AppState.currentState === 'active');
   const alertSound = useAudioPlayer(require('../assets/ticket-alert.wav'));
@@ -71,7 +81,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     finally { setLoading(false); setRefreshing(false); }
   }, [call, siteId]);
   React.useEffect(() => { void load(); const timer = setInterval(() => void load(), 5_000); return () => clearInterval(timer); }, [load]);
-  React.useEffect(() => { const onTicket = (event: string) => { if (event === 'ticket.created' || event === 'ticket.reopened' || event === 'ticket.accepted') void load(); }; socket.onAny(onTicket); return () => { socket.offAny(onTicket); }; }, [socket, load]);
+  React.useEffect(() => { const onTicket = (event: string) => { if (event === 'ticket.created' || event === 'ticket.reopened' || event === 'ticket.transferred' || event === 'ticket.accepted') void load(); }; socket.onAny(onTicket); return () => { socket.offAny(onTicket); }; }, [socket, load]);
   React.useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   React.useEffect(() => { const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active')); return () => subscription.remove(); }, []);
   React.useEffect(() => { if (deepTicketId) void call<Ticket>(`/tickets/${deepTicketId}`).then(setSelected).catch(() => undefined); }, [deepTicketId, call]);
@@ -91,17 +101,21 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   const done = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ['RESOLVED_BY_TECH', 'CLOSED'].includes(ticket.status));
   const fixedThisWeek = done.filter((ticket) => ticket.resolvedAt && Date.parse(ticket.resolvedAt) >= now - 7 * 24 * 60 * 60_000).length;
   const accepted = tickets.filter((ticket) => ticket.assignedTo?.id === membershipId && ticket.acceptedAt);
-  const averageAcceptSeconds = accepted.length ? Math.round(accepted.reduce((sum, ticket) => sum + (Date.parse(ticket.acceptedAt!) - Date.parse(ticket.createdAt)) / 1000, 0) / accepted.length) : 0;
+  const averageAcceptSeconds = accepted.length ? Math.round(accepted.reduce((sum, ticket) => {
+    const lastOffer = [...(ticket.events ?? [])].reverse().find((event) => event.type === 'TICKET_TRANSFERRED' || event.type === 'TICKET_REOPENED' || event.type === 'TICKET_RAISED');
+    return sum + Math.max(0, (Date.parse(ticket.acceptedAt!) - Date.parse(lastOffer?.createdAt ?? ticket.createdAt)) / 1000);
+  }, 0) / accepted.length) : 0;
   const displayName = name || tickets.find((ticket) => ticket.assignedTo?.id === membershipId)?.assignedTo?.user?.name || 'Technician';
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const rows = section === 'Incoming' ? incoming : section === 'Active' ? active : done;
   const open = async (ticket: Ticket) => {
-    setSelected(ticket);
+    navigationLock(() => { setMotion({ preset: 'forwardSlide', direction: 'forward' }); setSelected(ticket); });
     try { setSelected(await call<Ticket>(`/tickets/${ticket.id}`)); }
     catch (cause) { Alert.alert('Could not open ticket', cause instanceof Error ? cause.message : 'Request failed'); }
   };
-  const close = () => { setSelected(null); onClearDeepTicket(); };
+  const close = () => navigationLock(() => { setMotion({ preset: 'forwardSlide', direction: 'back' }); setSelected(null); onClearDeepTicket(); });
+  useAndroidBack(settingsOpen || !!selected, () => { if (settingsOpen) { setMotion({ preset: 'forwardSlide', direction: 'back' }); setSettingsOpen(false); } else close(); });
   const dismissAlert = () => { setAlertQueue((current) => current.slice(1)); setAlertError(''); };
   const alertTicket = alertQueue[0] ?? null;
   const acceptAlert = async () => {
@@ -112,7 +126,8 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
       const updated = await call<Ticket>(`/tickets/${alertTicket.id}/accept`, { method: 'POST' });
       setUnacceptedTickets((current) => current.filter((ticket) => ticket.id !== updated.id));
       setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
-      dismissAlert(); setSelected(updated); setSection('Active'); setSettingsOpen(false);
+      setAlertClosing(true);
+      setTimeout(() => { dismissAlert(); setAlertClosing(false); setMotion({ preset: 'forwardSlide', direction: 'forward' }); setSelected(updated); setSection('Active'); setSettingsOpen(false); }, 150);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       void load();
     } catch (cause) {
@@ -127,29 +142,42 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
       const updated = await call<Ticket>(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
       if (updated.status !== 'RAISED') setUnacceptedTickets((current) => current.filter((ticket) => ticket.id !== updated.id));
       setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
+      if (updated.status === 'REPAIR_IN_PROGRESS') setMotion({ preset: 'forwardSlide', direction: 'forward' });
       setSelected(updated);
       await load();
-      if (updated.status === 'CLOSED' || updated.status === 'RESOLVED_BY_TECH') { setSection('Done'); setSelected(null); Alert.alert('Repair completed', 'The supervisor has been notified.'); }
+      if (updated.status === 'CLOSED' || updated.status === 'RESOLVED_BY_TECH') { setMotion({ preset: 'fadeThrough', direction: 'back' }); setSection('Done'); setSelected(null); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined); Alert.alert('Repair completed', 'The supervisor has been notified.'); }
     } catch (cause) { Alert.alert('Could not update ticket', cause instanceof Error ? cause.message : 'Request failed'); }
     finally { setBusy(false); }
   };
 
+  const transfer = async (technicianId: string, reason: string) => {
+    if (!selected || busy) return;
+    setBusy(true);
+    try {
+      await call(`/tickets/${selected.id}/transfer`, { method: 'POST', body: JSON.stringify({ technicianId, reason }) });
+      setSelected(null); setSection('Active');
+      await load();
+      Alert.alert('Ticket transferred', 'The new technician has been alerted. Machine downtime continues from the original breakdown.');
+    } catch (cause) { Alert.alert('Could not transfer ticket', cause instanceof Error ? cause.message : 'Request failed'); }
+    finally { setBusy(false); }
+  };
+
   return <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
-    <View style={s.topBar}><View style={s.topIdentity}>{logoSource && <Image source={logoSource} style={s.logo} resizeMode="contain" />}<Pressable onPress={() => settingsOpen ? setSettingsOpen(false) : selected ? close() : setSection('Incoming')}><Text style={s.topTitle}>{settingsOpen ? 'Settings' : selected ? selected.status === 'RAISED' ? 'Incoming ticket' : selected.status === 'ACCEPTED' ? 'Diagnosis and ETA' : 'Repair in progress' : 'My tickets'}</Text></Pressable></View><Pressable accessibilityRole="button" onPress={() => setSettingsOpen((open) => !open)}><Text style={s.topAction}>{settingsOpen ? 'Back' : 'More  ⋯'}</Text></Pressable></View>
-    {settingsOpen ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : selected ? <TicketView ticket={selected} token={token} now={now + offset} busy={busy} onBack={close} onAccept={() => void perform(`/tickets/${selected.id}/accept`)} onDiagnose={(diagnosis, etaMinutes) => void perform(`/tickets/${selected.id}/diagnosis`, { diagnosis, etaMinutes })} onRevise={(etaMinutes) => void perform(`/tickets/${selected.id}/eta`, { etaMinutes }, 'PATCH')} onResolve={() => void perform(`/tickets/${selected.id}/resolve`)} /> : <ScrollView style={s.scroll} refreshControl={<RefreshControl refreshing={refreshing} tintColor={c.yellow} onRefresh={() => { setRefreshing(true); void load(); }} />}>
+    <View style={s.topBar}><View style={s.topIdentity}>{logoSource && <Image source={logoSource} style={s.logo} resizeMode="contain" />}<Pressable onPress={() => settingsOpen ? setSettingsOpen(false) : selected ? close() : setSection('Incoming')}><Text style={s.topTitle}>{settingsOpen ? 'Settings' : selected ? selected.status === 'RAISED' ? 'Incoming ticket' : selected.status === 'ACCEPTED' ? 'Diagnosis and ETA' : 'Repair in progress' : 'My tickets'}</Text></Pressable></View><Pressable accessibilityRole="button" onPress={() => { setMotion({ preset: 'forwardSlide', direction: settingsOpen ? 'back' : 'forward' }); setSettingsOpen((open) => !open); }}><Text style={s.topAction}>{settingsOpen ? 'Back' : 'More  ⋯'}</Text></Pressable></View>
+    <ScreenTransition key={settingsOpen ? 'settings' : selected ? `${selected.id}:${selected.status}` : `list:${section}`} preset={motion.preset} direction={motion.direction}>{settingsOpen ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : selected ? <TicketView ticket={selected} token={token} now={now + offset} busy={busy} call={call} membershipId={membershipId} onTransfer={(technicianId, reason) => void transfer(technicianId, reason)} onBack={close} onAccept={() => void perform(`/tickets/${selected.id}/accept`)} onDiagnose={(diagnosis, etaMinutes) => void perform(`/tickets/${selected.id}/diagnosis`, { diagnosis, etaMinutes })} onRevise={(etaMinutes) => void perform(`/tickets/${selected.id}/eta`, { etaMinutes }, 'PATCH')} onResolve={() => void perform(`/tickets/${selected.id}/resolve`)} /> : <ScrollView style={s.scroll} refreshControl={<RefreshControl refreshing={refreshing} tintColor={c.yellow} onRefresh={() => { setRefreshing(true); void load(); }} />}>
       <Text style={s.greeting}>{greeting}, {displayName}</Text>
-      <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => setSection(item)} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
+      <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => { setMotion({ preset: 'crossFade', direction: 'forward' }); setSection(item); void Haptics.selectionAsync().catch(() => undefined); }} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
       <Text style={s.hint}>{section === 'Incoming' ? 'Incoming: accept before the timer ends' : section === 'Active' ? 'Your accepted tickets and active repairs' : 'Repairs completed by you'}</Text>
       {error ? <Text style={s.error}>{error}</Text> : null}
-      {loading ? <ActivityIndicator color={c.yellow} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket) => <Pressable accessibilityRole="button" key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></Pressable>)}
+      {loading ? <Skeleton rows={3} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket, index) => <StaggerItem index={index} key={ticket.id}><MotionPressable accessibilityRole="button" onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></MotionPressable></StaggerItem>)}
       {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
       <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
-    </ScrollView>}
-    <TechnicianTicketPopup ticket={alertTicket} token={token} serverNow={now + offset} busy={alertBusy} error={alertError} onAccept={() => void acceptAlert()} onDetails={() => { if (alertTicket) void open(alertTicket); dismissAlert(); setSettingsOpen(false); }} onDismiss={dismissAlert} />
+    </ScrollView>}</ScreenTransition>
+    <TechnicianTicketPopup ticket={alertTicket} token={token} serverNow={now + offset} busy={alertBusy} closing={alertClosing} error={alertError} onAccept={() => void acceptAlert()} onDetails={() => { if (alertTicket) void open(alertTicket); dismissAlert(); setSettingsOpen(false); }} onDismiss={dismissAlert} />
   </SafeAreaView>;
 }
 
-function TicketView({ ticket, token, now, busy, onBack, onAccept, onDiagnose, onRevise, onResolve }: { ticket: Ticket; token: string; now: number; busy: boolean; onBack: () => void; onAccept: () => void; onDiagnose: (diagnosis: string, etaMinutes: number) => void; onRevise: (etaMinutes: number) => void; onResolve: () => void }) {
+function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, onBack, onAccept, onDiagnose, onRevise, onResolve }: { ticket: Ticket; token: string; now: number; busy: boolean; call: Call; membershipId: string; onTransfer: (technicianId: string, reason: string) => void; onBack: () => void; onAccept: () => void; onDiagnose: (diagnosis: string, etaMinutes: number) => void; onRevise: (etaMinutes: number) => void; onResolve: () => void }) {
   const [cause, setCause] = React.useState('Electrical');
   const [finding, setFinding] = React.useState('');
   const [eta, setEta] = React.useState(30);
@@ -157,6 +185,11 @@ function TicketView({ ticket, token, now, busy, onBack, onAccept, onDiagnose, on
   const [spare, setSpare] = React.useState(false);
   const [revising, setRevising] = React.useState(false);
   const [revisedEta, setRevisedEta] = React.useState('');
+  const [transferring, setTransferring] = React.useState(false);
+  const [technicians, setTechnicians] = React.useState<{ id: string; user: { name: string | null; email: string } }[]>([]);
+  const [transferTo, setTransferTo] = React.useState('');
+  const [transferReason, setTransferReason] = React.useState('');
+  React.useEffect(() => { if (!transferring) return; void call<typeof technicians>(`/users/technicians?siteId=${encodeURIComponent(ticket.site.id)}`).then((items) => setTechnicians(items.filter((item) => item.id !== membershipId))).catch(() => Alert.alert('Could not load technicians')); }, [transferring, call, ticket.site.id, membershipId]);
   const remaining = ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) - now : ticket.etaAt ? Date.parse(ticket.etaAt) - now : 0;
   const progress = ticket.etaMinutes ? Math.max(0, Math.min(100, 100 - remaining / (ticket.etaMinutes * 60_000) * 100)) : 0;
   const minutes = eta === 0 ? Number(customEta) : eta;
@@ -183,11 +216,12 @@ function TicketView({ ticket, token, now, busy, onBack, onAccept, onDiagnose, on
         {ticket.status === 'REPAIR_IN_PROGRESS' && <><Text style={[s.hint, { textAlign: 'center', marginTop: 28 }]}>Time left to fix</Text><Text style={s.repairCountdown}>{clock(remaining)}</Text><Text style={[s.hint, { textAlign: 'center' }]}>{ticket.etaAt ? `Machine back by ${new Date(ticket.etaAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'ETA pending'}</Text>
         <View style={s.progressTrack}><View style={[s.progressBar, { width: `${progress}%`, backgroundColor: remaining > 0 ? c.blue : c.yellow }]} /></View></>}
         <View style={s.note}><Text style={s.ticketName}>Diagnosis</Text><Text style={s.noteText}>{ticket.diagnosis || 'No diagnosis recorded'}</Text></View>
-        <View style={s.note}><Text style={s.ticketName}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.noteText}>{new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  {event.type.replaceAll('_', ' ').toLowerCase()}</Text>)}</View>
+        <View style={s.note}><Text style={s.ticketName}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.noteText}>{new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  {event.type.replaceAll('_', ' ').toLowerCase()}{event.type === 'TICKET_TRANSFERRED' ? ` to ${event.details?.toTechnicianName || 'another technician'}: ${event.details?.reason || ''}` : ''}</Text>)}</View>
         {revising && <TextInput style={s.input} keyboardType="number-pad" placeholder="New ETA in minutes" placeholderTextColor={c.muted} value={revisedEta} onChangeText={setRevisedEta} />}
       </>}
+      {['ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status) && transferring && <View style={s.note}><Text style={s.ticketName}>Transfer to technician</Text><Text style={s.hint}>Select someone from this factory. They get a new acceptance timer. Downtime continues.</Text><View style={s.chips}>{technicians.map((item) => <Chip key={item.id} label={item.user.name || item.user.email} selected={transferTo === item.id} onPress={() => setTransferTo(item.id)} />)}</View>{technicians.length === 0 && <Text style={s.hint}>No other technician is available for this factory.</Text>}<TextInput style={s.input} placeholder="Reason for transfer" placeholderTextColor={c.muted} multiline value={transferReason} onChangeText={setTransferReason} /><Button label="Confirm transfer" disabled={busy || !transferTo || transferReason.trim().length < 5} onPress={() => onTransfer(transferTo, transferReason.trim())} /></View>}
     </ScrollView>
-    {ticket.status === 'RAISED' ? <View><Button label={busy ? 'Accepting…' : 'Accept ticket'} color={c.green} disabled={busy} onPress={onAccept} /><Pressable onPress={onBack} style={s.secondaryLink}><Text style={s.hint}>Can't take this one</Text></Pressable></View> : ticket.status === 'ACCEPTED' ? <Button label={busy ? 'Starting…' : 'Start repair timer'} disabled={busy || finding.trim().length < 5 || !Number.isInteger(minutes) || minutes < 1} onPress={() => onDiagnose(`[${cause}] ${finding.trim()} Spare part needed: ${spare ? 'Yes' : 'No'}.`, minutes)} /> : ticket.status === 'REPAIR_IN_PROGRESS' ? <View><Button label={revising ? 'Save revised ETA' : 'Revise ETA'} color={c.panel} disabled={busy || revising && (!Number.isInteger(Number(revisedEta)) || Number(revisedEta) < 1)} onPress={() => { if (revising) { onRevise(Number(revisedEta)); setRevising(false); } else setRevising(true); }} /><Button label={busy ? 'Updating…' : 'Mark resolved'} color={c.green} disabled={busy} onPress={onResolve} /></View> : <Button label="Back to my tickets" color={c.panel} onPress={onBack} />}
+    {ticket.status === 'RAISED' ? <View><Button label={busy ? 'Accepting…' : 'Accept ticket'} color={c.green} disabled={busy} onPress={onAccept} /><Pressable onPress={onBack} style={s.secondaryLink}><Text style={s.hint}>Can't take this one</Text></Pressable></View> : ticket.status === 'ACCEPTED' ? <View><Button label={busy ? 'Starting…' : 'Start repair timer'} disabled={busy || finding.trim().length < 5 || !Number.isInteger(minutes) || minutes < 1} onPress={() => onDiagnose(`[${cause}] ${finding.trim()} Spare part needed: ${spare ? 'Yes' : 'No'}.`, minutes)} /><Button label={transferring ? 'Cancel transfer' : 'Transfer ticket'} color={c.panel} disabled={busy} onPress={() => setTransferring((value) => !value)} /></View> : ticket.status === 'REPAIR_IN_PROGRESS' ? <View><Button label={revising ? 'Save revised ETA' : 'Revise ETA'} color={c.panel} disabled={busy || revising && (!Number.isInteger(Number(revisedEta)) || Number(revisedEta) < 1)} onPress={() => { if (revising) { onRevise(Number(revisedEta)); setRevising(false); } else setRevising(true); }} /><Button label={busy ? 'Updating…' : 'Mark resolved'} color={c.green} disabled={busy} onPress={onResolve} /><Button label={transferring ? 'Cancel transfer' : 'Transfer ticket'} color={c.panel} disabled={busy} onPress={() => setTransferring((value) => !value)} /></View> : <Button label="Back to my tickets" color={c.panel} onPress={onBack} />}
   </View>;
 }
 

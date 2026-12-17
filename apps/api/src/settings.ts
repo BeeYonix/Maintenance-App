@@ -6,7 +6,7 @@ import type { Principal } from './guards';
 import { PrismaService } from './prisma.service';
 
 function canManage(user: Principal) {
-  if (!['OWNER', 'ADMIN', 'SITE_MANAGER'].includes(user.role)) throw new ForbiddenException();
+  if (!['OWNER', 'ADMIN'].includes(user.role)) throw new ForbiddenException();
 }
 
 @Controller('organization/settings')

@@ -14,8 +14,8 @@ const priorityColors: Record<string, [string, string]> = {
 };
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
 
-export function TechnicianTicketPopup({ ticket, token, serverNow, busy, error, onAccept, onDetails, onDismiss }: {
-  ticket: IncomingAlertTicket | null; token: string; serverNow: number; busy: boolean; error: string;
+export function TechnicianTicketPopup({ ticket, token, serverNow, busy, closing = false, error, onAccept, onDetails, onDismiss }: {
+  ticket: IncomingAlertTicket | null; token: string; serverNow: number; busy: boolean; closing?: boolean; error: string;
   onAccept: () => void; onDetails: () => void; onDismiss: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -24,6 +24,7 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, error, o
   const [reduceMotion, setReduceMotion] = React.useState(false);
   const [now, setNow] = React.useState(serverNow);
   const soundedTicket = React.useRef('');
+  const warnedDeadline = React.useRef('');
   React.useEffect(() => { void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion); }, []);
   React.useEffect(() => {
     if (!ticket) return;
@@ -40,18 +41,28 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, error, o
     return () => { clearInterval(timer); cancelAnimation(pulse); };
   }, [ticket?.id, ticket?.acceptDeadlineAt, reduceMotion]);
   React.useEffect(() => { if (ticket) setNow(serverNow); }, [serverNow]);
+  React.useEffect(() => {
+    if (!ticket || reduceMotion) return;
+    const seconds = Math.ceil((Date.parse(ticket.acceptDeadlineAt) - now) / 1000);
+    const key = `${ticket.id}:${ticket.acceptDeadlineAt}`;
+    if (seconds > 0 && seconds <= 10 && warnedDeadline.current !== key) {
+      warnedDeadline.current = key;
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+    }
+  }, [ticket?.id, ticket?.acceptDeadlineAt, now, reduceMotion]);
+  React.useEffect(() => { if (closing) entrance.value = withTiming(0, { duration: 150 }); }, [closing, entrance]);
   const cardStyle = useAnimatedStyle(() => ({ opacity: entrance.value, transform: [{ translateY: interpolate(entrance.value, [0, 1], [60, 0]) }] }));
   const pulseStyle = useAnimatedStyle(() => ({ opacity: interpolate(pulse.value, [0, 1], [0.5, 0]), transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 1.5]) }] }));
   if (!ticket) return null;
   const remaining = Math.max(0, Math.ceil((Date.parse(ticket.acceptDeadlineAt) - now) / 1000));
-  const total = Math.max(1, (Date.parse(ticket.acceptDeadlineAt) - Date.parse(ticket.createdAt)) / 1000);
+  const total = Math.max(1, Math.min(60, (Date.parse(ticket.acceptDeadlineAt) - Date.parse(ticket.createdAt)) / 1000));
   const urgent = remaining <= 10;
   const color = urgent ? '#F87171' : '#FBBF24';
   const [chipBackground, chipText] = priorityColors[ticket.priority ?? 'MEDIUM'] ?? priorityColors.MEDIUM!;
   const label = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
   const photo = ticket.attachments?.find((item) => item.id);
   return <Modal visible transparent statusBarTranslucent animationType="none" onRequestClose={() => undefined}>
-    <View style={{ flex: 1, backgroundColor: 'rgba(5,10,20,0.72)', justifyContent: 'flex-end' }}>
+    <View style={{ flex: 1, backgroundColor: 'rgba(5,10,20,0.6)', justifyContent: 'flex-end' }}>
       <Animated.View style={[{ marginHorizontal: 14, marginBottom: 20 + insets.bottom, maxHeight: '90%', backgroundColor: '#1F2937', borderRadius: 26, overflow: 'hidden', elevation: 16 }, cardStyle]}>
         <View style={{ height: 6, backgroundColor: '#374151' }}><View style={{ height: 6, width: `${Math.min(100, remaining / total * 100)}%`, backgroundColor: color }} /></View>
         <ScrollView contentContainerStyle={{ padding: 22, gap: 16 }}>

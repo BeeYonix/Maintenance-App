@@ -1,12 +1,13 @@
 import React from 'react';
 import { Alert, Linking, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { TransitionLab } from '../src/motion/TransitionLab';
 
 type Call = <T,>(path: string, init?: RequestInit) => Promise<T>;
 type Site = { id: string; name: string };
 type Preferences = { siteId?: string | null; preferences?: { pushEvents?: Record<string, boolean> }; quietHoursStart?: string | null; quietHoursEnd?: string | null; timeZone?: string };
-const colors = { background: '#101827', panel: '#202b3d', line: '#364152', text: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228' };
+const colors = { background: '#111827', panel: '#202b3d', line: '#364152', text: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228' };
 const events = [
-  ['ticket.created', 'New tickets'], ['ticket.reopened', 'Reopened tickets'], ['ticket.escalated', 'Unaccepted tickets'],
+  ['ticket.created', 'New tickets'], ['ticket.reopened', 'Reopened tickets'], ['ticket.transferred', 'Transferred tickets'], ['ticket.escalated', 'Unaccepted tickets'],
   ['ticket.eta_set', 'Repair ETA'], ['ticket.eta_overrun', 'Overdue repairs'],
   ['ticket.resolved', 'Resolved tickets'], ['ticket.closed', 'Closed tickets'],
 ] as const;
@@ -20,6 +21,7 @@ export function TechnicianSettings({ call, sites, pushStatus, onSignOut }: { cal
   const [zone, setZone] = React.useState(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [labTaps, setLabTaps] = React.useState(0);
 
   React.useEffect(() => { void call<Preferences[]>('/notification-preferences').then(setRows).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not load settings')); }, [call]);
   React.useEffect(() => {
@@ -41,7 +43,8 @@ export function TechnicianSettings({ call, sites, pushStatus, onSignOut }: { cal
   }
 
   return <ScrollView style={s.scroll} contentContainerStyle={{ paddingBottom: 28 }}>
-    <Text style={s.title}>Settings</Text>
+    <Pressable onPress={() => { if (__DEV__) setLabTaps(value => value + 1); }}><Text style={s.title}>Settings</Text></Pressable>
+    {__DEV__ && labTaps >= 7 && <TransitionLab />}
     <Text style={s.subtitle}>Ticket alerts and notification preferences</Text>
     <View style={s.card}><Text style={s.cardTitle}>Ticket alerts</Text><Text style={s.status}>{pushStatus}</Text><Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()} style={s.secondaryButton}><Text style={s.secondaryButtonText}>Open phone notification settings</Text></Pressable></View>
     <Text style={s.heading}>Notification site</Text><View style={s.siteOptions}><Pressable onPress={() => setSiteId('')} style={[s.siteChip, !siteId && s.siteChipActive]}><Text style={[s.chipText, !siteId && s.chipTextActive]}>All sites</Text></Pressable>{sites.map((site) => <Pressable key={site.id} onPress={() => setSiteId(site.id)} style={[s.siteChip, siteId === site.id && s.siteChipActive]}><Text style={[s.chipText, siteId === site.id && s.chipTextActive]}>{site.name}</Text></Pressable>)}</View>

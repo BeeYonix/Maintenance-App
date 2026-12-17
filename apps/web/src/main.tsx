@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { loginSchema, registerOrganizationSchema } from '@maintenance/shared';
 import { Management } from './Management';
 import { AuthLayout } from './components/auth/AuthLayout';
+import { InvitationFlow, DownloadPage } from './InvitationFlow';
 import './style.css';
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api';
@@ -21,9 +22,11 @@ function App() {
   const signup = mode === 'signup';
   const [login, setLogin] = React.useState<LoginResponse | null>(null);
   const [session, setSession] = React.useState<SelectionResponse | null>(null);
+  const [sessionRole, setSessionRole] = React.useState<'OWNER' | 'SITE_MANAGER'>('OWNER');
   const [notice, setNotice] = React.useState('');
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+
 
   React.useEffect(() => {
     if (window.location.pathname !== '/verify') return;
@@ -56,8 +59,8 @@ function App() {
       } else {
         const data = loginSchema.parse(raw);
         const response = await apiRequest<LoginResponse>('/auth/login', { method: 'POST', body: JSON.stringify(data) }, API_URL);
-        const ownerOrganizations = response.organizations.filter((organization) => organization.role === 'OWNER');
-        if (!ownerOrganizations.length) throw new Error('This dashboard is for owners. Supervisors and technicians sign in using the mobile app.');
+        const ownerOrganizations = response.organizations.filter((organization) => ['OWNER', 'SITE_MANAGER'].includes(organization.role));
+        if (!ownerOrganizations.length) throw new Error('This dashboard is for owners and factory heads. Supervisors and technicians sign in using the mobile app.');
         setLogin({ ...response, organizations: ownerOrganizations });
       }
     } catch (cause) {
@@ -71,18 +74,19 @@ function App() {
     try {
       const selected = await apiRequest<SelectionResponse>('/auth/select-organization', { method: 'POST', body: JSON.stringify({ membershipId, selectionToken: login.selectionToken }) }, API_URL);
       const identity = await apiRequest<{ role: string }>('/auth/me', { headers: { authorization: `Bearer ${selected.accessToken}` } }, API_URL);
-      if (identity.role !== 'OWNER') throw new Error('The web dashboard is for owner accounts. Sign in to the mobile app with a supervisor or support engineer account.');
+      if (!['OWNER', 'SITE_MANAGER'].includes(identity.role)) throw new Error('The web dashboard is for owners and factory heads.');
+      setSessionRole(identity.role as 'OWNER' | 'SITE_MANAGER');
       setSession(selected);
       setLogin(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not select organization'); }
     finally { setBusy(false); }
   }
 
-  if (session) return <Management session={session} onSignOut={() => setSession(null)} />;
+  if (session) return <Management session={session} role={sessionRole} onSignOut={() => setSession(null)} />;
 
   return <AuthLayout><section className={`auth-card${signup ? ' auth-card--signup' : ''}`}>
-    <h2>{login ? 'Choose an organization' : signup ? 'Create your organization' : mode === 'accept' ? 'Accept your invitation' : mode === 'forgot' ? 'Reset your password' : mode === 'reset' ? 'Choose a new password' : 'Owner dashboard sign in'}</h2>
-    <p className="auth-card-subtitle">{signup ? 'You become its first owner.' : mode === 'accept' ? 'Join your maintenance team.' : mode === 'forgot' ? 'We will send you a reset link.' : mode === 'reset' ? 'Set a new password for your account.' : login ? 'Select the workspace you want to open.' : 'Use your owner account to monitor every factory.'}</p>
+    <h2>{login ? 'Choose an organization' : signup ? 'Create your organization' : mode === 'accept' ? 'Accept your invitation' : mode === 'forgot' ? 'Reset your password' : mode === 'reset' ? 'Choose a new password' : 'Dashboard sign in'}</h2>
+    <p className="auth-card-subtitle">{signup ? 'You become its first owner.' : mode === 'accept' ? 'Join your maintenance team.' : mode === 'forgot' ? 'We will send you a reset link.' : mode === 'reset' ? 'Set a new password for your account.' : login ? 'Select the workspace you want to open.' : 'Owners and factory heads can sign in here.'}</p>
     {notice && <p role="status" className="auth-notice">{notice}</p>}
     {error && <p role="alert" className="auth-error">{error}</p>}
     {login ? <div className="auth-organization-list">{login.organizations.map((org) => <button key={org.membershipId} disabled={busy} onClick={() => void selectOrganization(org.membershipId)}><span>{org.organizationName}</span><small>{org.role}</small></button>)}</div> : <form className="auth-form" onSubmit={(event) => void submit(event)}>
@@ -97,4 +101,4 @@ function App() {
   </section></AuthLayout>;
 }
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
-createRoot(document.getElementById('root')!).render(<QueryClientProvider client={queryClient}><App /></QueryClientProvider>);
+createRoot(document.getElementById('root')!).render(<QueryClientProvider client={queryClient}>{window.location.pathname === '/download' ? <DownloadPage /> : window.location.pathname === '/accept-invite' ? <InvitationFlow /> : <App />}</QueryClientProvider>);

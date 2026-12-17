@@ -13,7 +13,7 @@ export type TicketNotice = {
   organizationId: string;
   siteId: string;
   ticketId: string;
-  event: 'created' | 'reopened' | 'accepted' | 'eta_set' | 'resolved' | 'closed' | 'escalated' | 'eta_overrun';
+  event: 'created' | 'reopened' | 'transferred' | 'accepted' | 'eta_set' | 'resolved' | 'closed' | 'escalated' | 'eta_overrun';
 };
 
 const preferenceSchema = z.object({
@@ -64,7 +64,8 @@ export class NotificationService {
     }));
     if (!ticket) return;
 
-    if (notice.event === 'created' || notice.event === 'reopened') {
+    if (notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred') {
+      if (notice.event === 'transferred') await this.removeJob(this.etaJobId(notice));
       await this.queue.add('acceptance_timeout', notice, { jobId: this.acceptanceJobId(notice), delay: Math.max(0, ticket.acceptDeadlineAt.getTime() - Date.now()), attempts: 5, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: true });
     } else if (notice.event === 'accepted') {
       await this.removeJob(this.acceptanceJobId(notice));
@@ -83,7 +84,7 @@ export class NotificationService {
     }
 
     const text = this.describe(notice.event, ticket.asset.name, ticket.site.name, ticket.etaMinutes);
-    const targets = await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id);
+    const targets = (await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id)).filter((target) => target.role !== 'TECHNICIAN' || !['created', 'reopened', 'transferred'].includes(notice.event) || !ticket.targetTechnicianIds.length || ticket.targetTechnicianIds.includes(target.id));
     const groupKey = this.groupKey(notice.event, notice.ticketId, notice.event === 'created' ? undefined : ticket.updatedAt.getTime());
     await this.prisma.tenant(notice.organizationId, (tx) => tx.notification.createMany({
       data: targets.map((target) => ({ organizationId: notice.organizationId, membershipId: target.id, siteId: notice.siteId, ticketId: notice.ticketId, groupKey, event: text.event, priority: text.priority, title: text.title, body: text.body })),
@@ -228,7 +229,7 @@ export class NotificationService {
         const notice: TicketNotice = { organizationId, siteId: ticket.siteId, ticketId: ticket.id, event: ticket.status === 'RAISED' ? 'escalated' : 'eta_overrun' };
         await this.queue.add(kind, notice, { jobId: kind === 'acceptance_timeout' ? this.acceptanceJobId(notice) : this.etaJobId(notice), delay: Math.max(0, deadline.getTime() - Date.now()), attempts: 5, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: true });
       }
-      const pendingNotifications = await this.prisma.tenant(organizationId, (tx) => tx.notification.findMany({ where: { organizationId, pushQueuedAt: null, event: { in: ['ticket.created', 'ticket.reopened', 'ticket.eta_set', 'ticket.resolved', 'ticket.escalated', 'ticket.eta_overrun'] }, ticketId: { not: null } }, select: { groupKey: true, siteId: true, ticketId: true, event: true } }));
+      const pendingNotifications = await this.prisma.tenant(organizationId, (tx) => tx.notification.findMany({ where: { organizationId, pushQueuedAt: null, event: { in: ['ticket.created', 'ticket.reopened', 'ticket.transferred', 'ticket.eta_set', 'ticket.resolved', 'ticket.escalated', 'ticket.eta_overrun'] }, ticketId: { not: null } }, select: { groupKey: true, siteId: true, ticketId: true, event: true } }));
       for (const row of new Map(pendingNotifications.map((item) => [item.groupKey, item])).values()) {
         if (!row.siteId || !row.ticketId) continue;
         const event = row.event.replace('ticket.', '') as TicketNotice['event'];
@@ -273,6 +274,7 @@ export class NotificationService {
     switch (event) {
       case 'created': return { ...base, title: 'New maintenance ticket', body: `${asset} needs attention at ${site}.`, priority: 'NORMAL', pushRoles: ['TECHNICIAN', 'OWNER'] };
       case 'reopened': return { ...base, title: 'Repair needs attention again', body: `${asset} is still broken at ${site}. Accept the reopened ticket.`, priority: 'HIGH', pushRoles: ['TECHNICIAN', 'OWNER'] };
+      case 'transferred': return { ...base, title: 'Maintenance ticket transferred', body: `${asset} at ${site} has been transferred to another technician. Accept before the new deadline.`, priority: 'HIGH', pushRoles: ['TECHNICIAN', 'OWNER'] };
       case 'accepted': return { ...base, title: 'Ticket accepted', body: `A technician accepted the ticket for ${asset}.`, priority: 'LOW', pushRoles: [] };
       case 'eta_set': return { ...base, title: 'Repair ETA set', body: `${asset} is expected to be ready in ${etaMinutes ?? 'an unknown number of'} minutes.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR'] };
       case 'resolved': return { ...base, title: 'Repair completed', body: `${asset} has been marked as resolved.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR'] };
@@ -283,7 +285,7 @@ export class NotificationService {
   }
 
   private async targets(orgId: string, siteId: string, event: TicketNotice['event'], raisedById: string): Promise<Target[]> {
-    const allowed: Role[] = event === 'created' || event === 'reopened' ? ['TECHNICIAN', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : event === 'closed' ? ['OWNER'] : event === 'escalated' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : ['SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'];
+    const allowed: Role[] = event === 'created' || event === 'reopened' || event === 'transferred' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : event === 'closed' ? ['OWNER'] : event === 'escalated' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : ['SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'];
     return this.prisma.tenant(orgId, async (tx) => {
       const rows = await tx.membership.findMany({ where: { organizationId: orgId, active: true, role: { in: allowed } }, include: { user: { select: { name: true, email: true } }, sites: { select: { siteId: true } } } });
       const targets = rows.filter((row) => row.role === 'OWNER' || (row.allSites || row.sites.some((site) => site.siteId === siteId)));
@@ -313,7 +315,7 @@ export class NotificationService {
       const preference = prefs.find((item) => item.membershipId === row.membershipId && item.siteId === notice.siteId) ?? prefs.find((item) => item.membershipId === row.membershipId && item.siteId === null);
       const preferenceJson = preference?.preferences as { pushEvents?: Record<string, boolean> } | undefined;
       if (!shouldSendPush(preference ? { ...preferenceJson, quietHoursStart: preference.quietHoursStart, quietHoursEnd: preference.quietHoursEnd, timeZone: preference.timeZone } : null, text.event, text.priority, new Date())) continue;
-      const channelId = notice.event === 'created' || notice.event === 'reopened' ? 'TicketAlerts' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'HIGH' ? 'Normal' : 'Low';
+      const channelId = notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred' ? 'TicketAlerts' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'HIGH' ? 'Normal' : 'Low';
       messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, url: `maintenance://ticket/${notice.ticketId}` } });
     }
     const receiptRefs: PushReceiptRef[] = [];
@@ -332,7 +334,7 @@ export class NotificationService {
     const prefix = `org:${notice.organizationId}`;
     const commonRooms = [`${prefix}:owner`, `${prefix}:site:${notice.siteId}:members`, `${prefix}:site:${notice.siteId}:managers`, `${prefix}:site:${notice.siteId}:supervisors`];
     const event = notice.event === 'escalated' ? 'ticket.escalated' : notice.event === 'eta_overrun' ? 'ticket.eta_overrun' : `ticket.${notice.event}`;
-    const rooms = notice.event === 'created' || notice.event === 'reopened' ? [`${prefix}:site:${notice.siteId}:techs`, ...commonRooms] : commonRooms;
+    const rooms = notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred' ? [`${prefix}:site:${notice.siteId}:techs`, ...commonRooms] : commonRooms;
     rooms.push(...targets.map((target) => `${prefix}:member:${target.id}`));
     this.gateway.publishMany(rooms, event, payload);
     if (notice.event === 'created' || notice.event === 'reopened' || notice.event === 'eta_set' || notice.event === 'resolved') this.gateway.publish(`${prefix}:site:${notice.siteId}:supervisors`, 'machine.status_changed', payload);

@@ -27,7 +27,7 @@ export const siteWorkflowSettingsSchema = z.object({
   customLabels: z.record(z.string().trim().min(1).max(80)).nullable().optional(),
 }).strict();
 export const prioritySchema = z.enum(['LOW', 'NORMAL', 'HIGH', 'CRITICAL']);
-export const createTicketSchema = z.object({ assetId: z.string().uuid(), description: z.string().trim().min(5).max(5000), priority: prioritySchema.default('NORMAL') }).strict();
+export const createTicketSchema = z.object({ assetId: z.string().uuid(), description: z.string().trim().min(5).max(5000), priority: prioritySchema.default('NORMAL'), technicianIds: z.preprocess((value) => { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }, z.array(z.string().uuid()).max(50).default([])) }).strict();
 export const diagnosisSchema = z.object({ diagnosis: z.string().trim().min(3).max(5000), etaMinutes: z.number().int().min(1).max(10080) }).strict();
 export const etaSchema = z.object({ etaMinutes: z.number().int().min(1).max(10080) }).strict();
 export const commentSchema = z.object({ body: z.string().trim().min(1).max(4000) }).strict();

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, UseGuards, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Query, UseGuards, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { AccessGuard, CurrentUser, OwnerGuard } from './guards';
 import type { Principal } from './guards';
@@ -10,6 +10,15 @@ const phoneSchema = z.object({ phone: z.string().transform((value) => value.repl
 @UseGuards(AccessGuard)
 export class UsersController {
   constructor(private readonly prisma: PrismaService) {}
+
+  @Get('technicians')
+  async technicians(@CurrentUser() user: Principal, @Query('siteId') siteId: string) {
+    if (!z.string().uuid().safeParse(siteId).success || (!user.allSites && !user.siteIds.includes(siteId))) throw new ForbiddenException();
+    return this.prisma.tenant(user.orgId, (tx) => tx.membership.findMany({
+      where: { organizationId: user.orgId, role: 'TECHNICIAN', active: true, OR: [{ allSites: true }, { sites: { some: { siteId } } }] },
+      select: { id: true, user: { select: { name: true, email: true } } }, orderBy: { user: { email: 'asc' } },
+    }));
+  }
 
   @Get()
   async list(@CurrentUser() user: Principal) {
@@ -35,7 +44,7 @@ export class UsersController {
     return this.prisma.tenant(user.orgId, async (tx) => {
       const membership = await tx.membership.findFirst({ where: { id: membershipId, organizationId: user.orgId, role: { in: ['TECHNICIAN', 'SUPERVISOR'] } }, select: { userId: true } });
       if (!membership) throw new NotFoundException('Technician or supervisor not found');
-      return tx.user.update({ where: { id: membership.userId }, data: { phone }, select: { phone: true } });
+      return tx.user.update({ where: { id: membership.userId }, data: { phone, phoneVerifiedAt: null }, select: { phone: true } });
     });
   }
 

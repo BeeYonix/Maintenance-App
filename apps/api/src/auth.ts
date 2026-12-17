@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Injectable, Post, UnauthorizedException, BadRequestException, Get, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Injectable, Post, UnauthorizedException, BadRequestException, Get, UseGuards, ServiceUnavailableException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
@@ -8,6 +8,7 @@ import { PrismaService } from './prisma.service';
 import { EmailService } from './email.service';
 import { AccessGuard, CurrentUser } from './guards';
 import type { Principal } from './guards';
+import { PhoneCodesService, normalizePhone } from './phone-codes';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const opaqueToken = () => randomBytes(32).toString('base64url');
@@ -18,7 +19,15 @@ const resetSchema = z.object({ token: z.string().min(32), password: z.string().m
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly email: EmailService) {}
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly codes: PhoneCodesService) {}
+
+  private async organizationChoices(userId: string) {
+    const eligible = await this.prisma.asUser(userId, (tx) => tx.membership.findMany({ where: { userId, active: true }, include: { organization: { select: { id: true, name: true, active: true } } } }));
+    if (!process.env.JWT_ACCESS_SECRET) throw new Error('JWT_ACCESS_SECRET is not configured');
+    const memberships = eligible.filter((m) => m.organization.active).map((m) => ({ membershipId: m.id, organizationId: m.organizationId }));
+    const selectionToken = await this.jwt.signAsync({ sub: userId, purpose: 'select-organization', memberships }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '5m' });
+    return { selectionToken, organizations: eligible.filter((m) => m.organization.active).map((m) => ({ membershipId: m.id, organizationId: m.organizationId, organizationName: m.organization.name, role: m.role })) };
+  }
 
   private async tokens(userId: string, membershipId: string, orgId: string, role: 'OWNER' | 'ADMIN' | 'SITE_MANAGER' | 'SUPERVISOR' | 'TECHNICIAN' | 'VIEWER', allSites: boolean, siteIds: string[]) {
     if (!process.env.JWT_ACCESS_SECRET || !process.env.JWT_REFRESH_SECRET) throw new Error('JWT secrets are not configured');
@@ -29,6 +38,7 @@ export class AuthService {
   }
 
   async register(input: unknown) {
+    if (process.env.NODE_ENV === 'production' && !process.env.SMTP_URL) throw new ServiceUnavailableException('Owner email signup is unavailable until mail delivery is configured');
     const data = registerOrganizationSchema.parse(input);
     const email = data.email.toLowerCase();
     if (await this.prisma.user.findUnique({ where: { email } })) throw new BadRequestException({ code: 'EMAIL_IN_USE', message: 'Email is already registered' });
@@ -58,11 +68,25 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) throw new UnauthorizedException({ code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' });
     if (!user.emailVerifiedAt) throw new UnauthorizedException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email before signing in' });
-    const eligible = await this.prisma.asUser(user.id, (tx) => tx.membership.findMany({ where: { userId: user.id, active: true }, include: { organization: { select: { id: true, name: true, active: true } } } }));
-    if (!process.env.JWT_ACCESS_SECRET) throw new Error('JWT_ACCESS_SECRET is not configured');
-    const memberships = eligible.filter((m) => m.organization.active).map((m) => ({ membershipId: m.id, organizationId: m.organizationId }));
-    const selectionToken = await this.jwt.signAsync({ sub: user.id, purpose: 'select-organization', memberships }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '5m' });
-    return { selectionToken, organizations: eligible.filter((m) => m.organization.active).map((m) => ({ membershipId: m.id, organizationId: m.organizationId, organizationName: m.organization.name, role: m.role })) };
+    return this.organizationChoices(user.id);
+  }
+
+  async requestPhoneCode(input: unknown) {
+    const { phone: raw } = z.object({ phone: z.string() }).strict().parse(input);
+    const phone = normalizePhone(raw);
+    const user = await this.prisma.user.findFirst({ where: { phone, phoneVerifiedAt: { not: null } } });
+    if (!user) return { accepted: true, expiresInSeconds: 300 };
+    const membership = await this.prisma.asUser(user.id, (tx) => tx.membership.findFirst({ where: { userId: user.id, active: true, organization: { active: true } }, select: { id: true } }));
+    if (!membership) return { accepted: true, expiresInSeconds: 300 };
+    return this.codes.issue(phone, 'LOGIN');
+  }
+
+  async verifyPhoneCode(input: unknown) {
+    const { phone: raw, code } = z.object({ phone: z.string(), code: z.string().regex(/^\d{6}$/) }).strict().parse(input);
+    const phone = await this.codes.consume(raw, 'LOGIN', code);
+    const user = await this.prisma.user.findFirst({ where: { phone, phoneVerifiedAt: { not: null } } });
+    if (!user) throw new UnauthorizedException('Phone account not found');
+    return this.organizationChoices(user.id);
   }
 
   async selectOrganization(input: unknown) {
@@ -146,6 +170,8 @@ export class AuthController {
   @Get('me') @UseGuards(AccessGuard) me(@CurrentUser() user: Principal) { return user; }
   @Post('register-organization') register(@Body() body: unknown) { return this.auth.register(body); }
   @Post('login') @HttpCode(200) login(@Body() body: unknown) { return this.auth.login(body); }
+  @Post('phone-code') @HttpCode(200) phoneCode(@Body() body: unknown) { return this.auth.requestPhoneCode(body); }
+  @Post('phone-verify') @HttpCode(200) phoneVerify(@Body() body: unknown) { return this.auth.verifyPhoneCode(body); }
   @Post('select-organization') selectOrganization(@Body() body: unknown) { return this.auth.selectOrganization(body); }
   @Post('refresh') @HttpCode(200) refresh(@Body() body: unknown) { return this.auth.refresh(body); }
   @Post('forgot-password') @HttpCode(200) forgotPassword(@Body() body: unknown) { return this.auth.forgotPassword(body); }

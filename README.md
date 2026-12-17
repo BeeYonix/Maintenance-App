@@ -26,7 +26,9 @@ The seed creates two organizations with two sites each. Demo accounts use `owner
 
 **Phase 1:** workspace skeleton, database schema and RLS migration, tenant-aware Prisma service, organization registration, email verification, login and organization selection, rotating refresh tokens, password reset, invitations, site CRUD, role/site guards, owner-count database protection and seed data.
 
-**Phase 2:** asset categories and CRUD, QR identifiers, CSV import with per-row error reports, inherited organization/site workflow settings, a free-plan limit guard, and web management pages for sites, users, invitations, assets and workflow settings.
+**Phase 2:** asset categories and CRUD, QR identifiers, CSV and unitwise Excel import with sheet/row error reports, inherited organization/site workflow settings, a free-plan limit guard, and web management pages for sites, users, invitations, assets and workflow settings.
+
+The owner or factory head can import a unitwise machine workbook from **Assets → Import Excel**. Tabs must be named `u-1`, `u-2`, etc. Each tab uses the supplied layout: machine name in column B, Code No in D, capacity/size in E, installation year in F, make in G, and operation details in I. The unit number must match one accessible factory by name (such as `Factory No 1`) or numeric site code (`001`). Repeated machine codes are reported and skipped; no existing asset is overwritten. The older `site_code,name,category_code,description` CSV format is still accepted.
 
 **Phase 3:** server-validated ticket transitions, per-site ticket numbers, technician acceptance, diagnosis and ETA, resolution and supervisor close, comments, ticket timelines, image validation and S3-compatible storage.
 
@@ -44,5 +46,7 @@ Set `EXPO_PUBLIC_API_URL` to the API base URL before starting Expo. Run the app 
 
 
 ## Tests
+
+The shared WhatsApp invitation and phone sign-in flow is documented in [WHATSAPP_PLATFORM_SETUP.md](WHATSAPP_PLATFORM_SETUP.md). Its screen layouts and states are in [WHATSAPP_INVITE_AND_PHONE_LOGIN_DESIGN_BRIEF.md](WHATSAPP_INVITE_AND_PHONE_LOGIN_DESIGN_BRIEF.md), with a static visual review at [previews/whatsapp-invite-design-board.html](previews/whatsapp-invite-design-board.html). WhatsApp sender credentials and approved templates are required for real delivery; local source and screens alone do not send messages.
 
 Run `corepack pnpm --filter @maintenance/api test` for unit tests covering site access, ticket transitions, timer recovery, acknowledgement races, socket room isolation, quiet hours, image validation, CSV import, and settings resolution. Set `TEST_DATABASE_URL` to a migrated, disposable PostgreSQL database to enable tenant/site security, owner concurrency, invitation/refresh token, and ticket-flow integration tests. Ticket photos require S3 configuration. Production email and push delivery require `SMTP_URL`/`MAIL_FROM` and Expo credentials/tokens respectively; Redis must be available for the API to start its workers.

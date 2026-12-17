@@ -6,28 +6,50 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import { File } from 'expo-file-system';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { TechnicianSettings } from './TechnicianSettings';
+import { ScreenTransition } from '../src/motion/ScreenTransition';
+import { useNavigationLock } from '../src/motion/useNavigationLock';
+import { useAndroidBack } from '../src/motion/useAndroidBack';
+import { MotionPressable } from '../src/motion/Pressable';
+import { StaggerItem } from '../src/motion/StaggerItem';
+import { Skeleton } from '../src/motion/Skeleton';
+import type { TransitionPreset } from '../src/motion/transitions';
+import * as Haptics from 'expo-haptics';
 
 type Call = <T,>(path: string, init?: RequestInit) => Promise<T>;
 type Site = { id: string; name: string; code: string };
-type Asset = { id: string; name: string; status: string; site: Site };
+type Asset = { id: string; name: string; machineCode: string | null; status: string; siteId: string; site: Pick<Site, 'name' | 'code'> };
 type Ticket = {
   id: string; ticketNo: string; status: string; priority: string; description: string; createdAt: string;
   brokenSince: string; acceptedAt: string | null; resolvedAt: string | null; etaAt: string | null; etaMinutes: number | null;
   acceptDeadlineAt: string; diagnosis: string | null; site: Site; asset: { id: string; name: string; status: string };
   raisedBy: { id: string }; assignedTo: { id: string; user: { name: string | null; email: string; phone: string | null } } | null;
-  events: { type: string; createdAt: string }[]; attachments: { id: string }[];
+  events: { type: string; createdAt: string; details?: { reason?: string; toTechnicianName?: string } }[]; attachments: { id: string }[];
 };
 type List = { items: Ticket[]; serverTime: string };
 type ViewName = 'list' | 'raise' | 'detail' | 'settings' | 'success';
 type Filter = 'Open' | 'To verify' | 'Closed';
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
-const c = { bg: '#101827', panel: '#202b3d', panel2: '#364153', white: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228', green: '#1bc965', blue: '#37c4fa', red: '#f36b72', line: '#364152' };
+const c = { bg: '#111827', panel: '#202b3d', panel2: '#364153', white: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228', green: '#1bc965', blue: '#37c4fa', red: '#f36b72', line: '#364152' };
 const time = (ms: number) => { const seconds = Math.max(0, Math.ceil(ms / 1000)); return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`; };
 const timeOfDay = (value: string) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-function Button({ label, onPress, color = c.yellow, disabled = false }: { label: string; onPress: () => void; color?: string; disabled?: boolean }) { return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, { backgroundColor: color, opacity: disabled ? 0.5 : 1 }]}><Text style={s.buttonText}>{label}</Text></Pressable>; }
+function Button({ label, onPress, color = c.yellow, disabled = false }: { label: string; onPress: () => void; color?: string; disabled?: boolean }) { return <MotionPressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, { backgroundColor: color, opacity: disabled ? 0.5 : 1 }]}><Text style={s.buttonText}>{label}</Text></MotionPressable>; }
 
 export function SupervisorWorkspace({ call, token, sites, siteId, membershipId, logoSource, pushStatus, deepTicketId, onClearDeepTicket, onSignOut }: { call: Call; token: string; sites: Site[]; siteId: string; membershipId: string; logoSource?: ImageSourcePropType; pushStatus: string; deepTicketId?: string; onClearDeepTicket: () => void; onSignOut: () => void }) {
   const [view, setView] = React.useState<ViewName>('list');
+  const navigationLock = useNavigationLock();
+  const [motion, setMotion] = React.useState<{ preset: TransitionPreset; direction: 'forward' | 'back' }>({ preset: 'none', direction: 'forward' });
+  const [closingRaise, setClosingRaise] = React.useState(false);
+  const closeTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
+  const navigate = (next: ViewName, direction: 'forward' | 'back' = 'forward') => navigationLock(() => {
+    if (view === 'raise') {
+      setClosingRaise(true);
+      closeTimer.current = setTimeout(() => { setClosingRaise(false); setMotion({ preset: next === 'success' ? 'fadeThrough' : 'crossFade', direction }); setView(next); }, 280);
+      return;
+    }
+    setMotion({ preset: next === 'success' || view === 'success' ? 'fadeThrough' : next === 'raise' ? 'modalSheet' : 'forwardSlide', direction });
+    setView(next);
+  });
   const [filter, setFilter] = React.useState<Filter>('Open');
   const [tickets, setTickets] = React.useState<Ticket[]>([]);
   const [selected, setSelected] = React.useState<Ticket | null>(null);
@@ -35,30 +57,32 @@ export function SupervisorWorkspace({ call, token, sites, siteId, membershipId, 
   const [now, setNow] = React.useState(Date.now());
   const [offset, setOffset] = React.useState(0);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
-  const load = React.useCallback(async () => { try { const result = await call<List>('/tickets?limit=100'); setTickets(result.items.filter((ticket) => ticket.raisedBy.id === membershipId && (!siteId || ticket.site.id === siteId))); setOffset(Date.parse(result.serverTime) - Date.now()); setError(''); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load tickets'); } finally { setRefreshing(false); } }, [call, membershipId, siteId]);
+  const load = React.useCallback(async () => { try { const result = await call<List>('/tickets?limit=100'); setTickets(result.items.filter((ticket) => ticket.raisedBy.id === membershipId && (!siteId || ticket.site.id === siteId))); setOffset(Date.parse(result.serverTime) - Date.now()); setError(''); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load tickets'); } finally { setRefreshing(false); setLoading(false); } }, [call, membershipId, siteId]);
   React.useEffect(() => { void load(); const timer = setInterval(() => void load(), 5_000); return () => clearInterval(timer); }, [load]);
   React.useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   React.useEffect(() => { if (!deepTicketId) return; void call<Ticket>(`/tickets/${deepTicketId}`).then((ticket) => { setSelected(ticket); setView('detail'); }).catch(() => undefined); }, [deepTicketId, call]);
   React.useEffect(() => { if (view !== 'detail' || !selected) return; const timer = setInterval(() => void call<Ticket>(`/tickets/${selected.id}`).then(setSelected).catch(() => undefined), 5_000); return () => clearInterval(timer); }, [view, selected?.id, call]);
-  const open = async (ticket: Ticket) => { setSelected(ticket); setView('detail'); try { setSelected(await call<Ticket>(`/tickets/${ticket.id}`)); } catch (cause) { Alert.alert('Could not open ticket', cause instanceof Error ? cause.message : 'Request failed'); } };
-  const back = () => { onClearDeepTicket(); setView('list'); setSelected(null); void load(); };
+  const open = async (ticket: Ticket) => { setSelected(ticket); navigate('detail'); try { setSelected(await call<Ticket>(`/tickets/${ticket.id}`)); } catch (cause) { Alert.alert('Could not open ticket', cause instanceof Error ? cause.message : 'Request failed'); } };
+  const back = () => { onClearDeepTicket(); navigate('list', 'back'); setSelected(null); void load(); };
+  useAndroidBack(view !== 'list', back);
   const openRows = tickets.filter((ticket) => ['RAISED', 'ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status));
   const verifyRows = tickets.filter((ticket) => ticket.status === 'RESOLVED_BY_TECH');
   const closedRows = tickets.filter((ticket) => ticket.status === 'CLOSED');
   const rows = filter === 'Open' ? openRows : filter === 'To verify' ? verifyRows : closedRows;
   const title = view === 'raise' ? 'Raise ticket' : view === 'settings' ? 'Settings' : view === 'detail' ? selected?.status === 'RESOLVED_BY_TECH' ? 'Verify and close' : 'Repair status' : 'My tickets';
   return <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
-    <View style={s.topBar}><View style={s.topIdentity}>{logoSource && <Image source={logoSource} style={s.logo} resizeMode="contain" />}<Text style={s.topTitle}>Supervisor: {title}</Text></View><Pressable accessibilityRole="button" onPress={() => view === 'list' ? setView('settings') : back()}><Text style={s.topAction}>{view === 'list' ? 'More  ⋯' : 'Back'}</Text></Pressable></View>
-    {view === 'settings' ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : view === 'raise' ? <RaiseForm call={call} sites={sites} siteId={siteId} onCreated={(ticket) => { setCreatedNo(ticket.ticketNo); setView('success'); void load(); }} /> : view === 'success' ? <View style={s.success}><Text style={s.successIcon}>✓</Text><Text style={s.title}>Ticket raised</Text><Text style={s.muted}>{createdNo} has been sent to technicians. The acceptance countdown has started.</Text><Button label="View my tickets" onPress={back} /></View> : view === 'detail' && selected ? <TicketStatus ticket={selected} token={token} now={now + offset} call={call} onUpdated={(ticket) => { setSelected(ticket); void load(); }} onBack={back} /> : <View style={s.flex}>
+    <View style={s.topBar}><View style={s.topIdentity}>{logoSource && <Image source={logoSource} style={s.logo} resizeMode="contain" />}<Text style={s.topTitle}>Supervisor: {title}</Text></View><Pressable accessibilityRole="button" onPress={() => view === 'list' ? navigate('settings') : back()}><Text style={s.topAction}>{view === 'list' ? 'More  ⋯' : 'Back'}</Text></Pressable></View>
+    <ScreenTransition key={view} preset={motion.preset} direction={motion.direction} exiting={closingRaise}>{view === 'settings' ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : view === 'raise' ? <RaiseForm call={call} sites={sites} siteId={siteId} onCreated={(ticket) => { setCreatedNo(ticket.ticketNo); navigate('success'); void load(); }} /> : view === 'success' ? <View style={s.success}><Text style={s.successIcon}>✓</Text><Text style={s.title}>Ticket raised</Text><Text style={s.muted}>{createdNo} has been sent to technicians. The acceptance countdown has started.</Text><Button label="View my tickets" onPress={back} /></View> : view === 'detail' && selected ? <TicketStatus ticket={selected} token={token} now={now + offset} call={call} onUpdated={(ticket) => { setSelected(ticket); void load(); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined); }} onBack={back} /> : <View style={s.flex}>
       <ScrollView style={s.scroll} refreshControl={<RefreshControl refreshing={refreshing} tintColor={c.yellow} onRefresh={() => { setRefreshing(true); void load(); }} />}>
         <Text style={s.title}>My tickets</Text><Text style={s.muted}>{siteId ? sites.find((site) => site.id === siteId)?.name : 'All sites'} · Supervisor</Text>
         <View style={s.metrics}><View style={s.metric}><Text style={[s.metricValue, { color: c.red }]}>{tickets.filter((ticket) => ticket.status === 'RAISED' || ticket.status === 'ACCEPTED').length}</Text><Text style={s.muted}>Broken</Text></View><View style={s.metric}><Text style={[s.metricValue, { color: c.yellow }]}>{tickets.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').length}</Text><Text style={s.muted}>In repair</Text></View><View style={s.metric}><Text style={[s.metricValue, { color: c.green }]}>{verifyRows.length}</Text><Text style={s.muted}>To verify</Text></View></View>
-        <View style={s.tabs}>{(['Open', 'To verify', 'Closed'] as const).map((item) => <Pressable key={item} onPress={() => setFilter(item)} style={[s.tab, filter === item && s.tabActive]}><Text style={[s.tabText, filter === item && s.tabTextActive]}>{item}</Text></Pressable>)}</View>
+        <View style={s.tabs}>{(['Open', 'To verify', 'Closed'] as const).map((item) => <Pressable key={item} onPress={() => { setFilter(item); void Haptics.selectionAsync().catch(() => undefined); }} style={[s.tab, filter === item && s.tabActive]}><Text style={[s.tabText, filter === item && s.tabTextActive]}>{item}</Text></Pressable>)}</View>
         {error && <Text style={s.error}>{error}</Text>}
-        {rows.length === 0 ? <Text style={s.empty}>No {filter.toLowerCase()} tickets right now.</Text> : rows.map((ticket) => { const remaining = ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) - now - offset : ticket.etaAt ? Date.parse(ticket.etaAt) - now - offset : 0; const label = ticket.status === 'RAISED' ? `${time(remaining)} left` : ticket.status === 'REPAIR_IN_PROGRESS' ? `${time(remaining)} left` : ticket.status === 'RESOLVED_BY_TECH' ? 'VERIFY' : ticket.status === 'ACCEPTED' ? 'Diagnosing' : 'CLOSED'; return <Pressable accessibilityRole="button" key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={s.flex}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.muted}>{ticket.ticketNo} · {ticket.status === 'RAISED' ? 'waiting for technician' : ticket.status === 'REPAIR_IN_PROGRESS' ? `${ticket.assignedTo?.user.name || 'Technician'} repairing` : ticket.status === 'RESOLVED_BY_TECH' ? 'fixed by technician' : ticket.status.toLowerCase()}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : ticket.status === 'RESOLVED_BY_TECH' ? c.green : c.yellow }]}><Text style={s.badgeText}>{label}</Text></View></Pressable>; })}
-      </ScrollView><View style={s.footer}><Button label="Raise new ticket" onPress={() => setView('raise')} /></View>
-    </View>}
+        {loading ? <Skeleton rows={3} /> : rows.length === 0 ? <Text style={s.empty}>No {filter.toLowerCase()} tickets right now.</Text> : rows.map((ticket, index) => { const remaining = ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) - now - offset : ticket.etaAt ? Date.parse(ticket.etaAt) - now - offset : 0; const label = ticket.status === 'RAISED' ? `${time(remaining)} left` : ticket.status === 'REPAIR_IN_PROGRESS' ? `${time(remaining)} left` : ticket.status === 'RESOLVED_BY_TECH' ? 'VERIFY' : ticket.status === 'ACCEPTED' ? 'Diagnosing' : 'CLOSED'; return <StaggerItem index={index} key={ticket.id}><MotionPressable accessibilityRole="button" onPress={() => void open(ticket)} style={s.ticketRow}><View style={s.flex}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.muted}>{ticket.ticketNo} · {ticket.status === 'RAISED' ? 'waiting for technician' : ticket.status === 'REPAIR_IN_PROGRESS' ? `${ticket.assignedTo?.user.name || 'Technician'} repairing` : ticket.status === 'RESOLVED_BY_TECH' ? 'fixed by technician' : ticket.status.toLowerCase()}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : ticket.status === 'RESOLVED_BY_TECH' ? c.green : c.yellow }]}><Text style={s.badgeText}>{label}</Text></View></MotionPressable></StaggerItem>; })}
+      </ScrollView><View style={s.footer}><Button label="Raise new ticket" onPress={() => navigate('raise')} /></View>
+    </View>}</ScreenTransition>
   </SafeAreaView>;
 }
 
@@ -71,22 +95,39 @@ function RaiseForm({ call, sites, siteId, onCreated }: { call: Call; sites: Site
   const [photo, setPhoto] = React.useState<ImagePicker.ImagePickerAsset | null>(null);
   const [description, setDescription] = React.useState('');
   const [priority, setPriority] = React.useState<'LOW' | 'NORMAL' | 'HIGH' | 'CRITICAL'>('HIGH');
+  const [technicians, setTechnicians] = React.useState<{ id: string; user: { name: string | null; email: string } }[]>([]);
+  const [technicianIds, setTechnicianIds] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const scanHandled = React.useRef(false);
   React.useEffect(() => { const code = sites.find((site) => site.id === siteId)?.code; void call<Asset[]>(`/assets${code ? `?siteCode=${encodeURIComponent(code)}` : ''}`).then(setAssets).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not load machines')); }, [call, siteId, sites]);
   const chosen = assets.find((asset) => asset.id === assetId);
+  React.useEffect(() => { setTechnicianIds([]); if (!chosen) { setTechnicians([]); return; } void call<typeof technicians>(`/users/technicians?siteId=${encodeURIComponent(chosen.siteId)}`).then(setTechnicians).catch((cause: unknown) => { setTechnicians([]); setError(cause instanceof Error ? cause.message : 'Could not load technicians'); }); }, [call, chosen?.siteId]);
   async function choosePhoto(camera: boolean) { try { const result = camera ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.75 }) : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.75 }); if (!result.canceled && result.assets[0]) { const resized = await ImageManipulator.manipulateAsync(result.assets[0].uri, [{ resize: { width: 1280 } }], { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG }); setPhoto({ ...result.assets[0], uri: resized.uri, mimeType: 'image/jpeg', fileName: 'ticket.jpg' }); } } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not use the camera'); } }
-  async function submit() { if (!chosen || !photo || description.trim().length < 5 || busy) return; setBusy(true); setError(''); try { const form = new FormData(); form.append('assetId', chosen.id); form.append('description', description.trim()); form.append('priority', priority); if (Platform.OS === 'web') { const response = await fetch(photo.uri); form.append('photo', await response.blob(), 'ticket.jpg'); } else form.append('photo', new File(photo.uri), 'ticket.jpg'); const ticket = await call<Ticket>('/tickets', { method: 'POST', body: form }); onCreated(ticket); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not raise ticket'); } finally { setBusy(false); } }
-  if (scanning) return <View style={s.flex}><CameraView style={s.flex} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => { setScanning(false); const found = data.match(/maintenance:\/\/asset\/([0-9a-f-]{36})/i); if (found?.[1] && assets.some((asset) => asset.id === found[1])) setAssetId(found[1]); else Alert.alert('Machine not found', 'This QR code is not for an accessible machine.'); }} /><Button label="Cancel scan" color={c.panel} onPress={() => setScanning(false)} /></View>;
+  async function submit() { if (!chosen || !photo || description.trim().length < 5 || busy) return; setBusy(true); setError(''); try { const form = new FormData(); form.append('assetId', chosen.id); form.append('description', description.trim()); form.append('priority', priority); if (technicianIds.length) form.append('technicianIds', JSON.stringify(technicianIds)); if (Platform.OS === 'web') { const response = await fetch(photo.uri); form.append('photo', await response.blob(), 'ticket.jpg'); } else form.append('photo', new File(photo.uri), 'ticket.jpg'); const ticket = await call<Ticket>('/tickets', { method: 'POST', body: form }); onCreated(ticket); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not raise ticket'); } finally { setBusy(false); } }
+  async function handleScan(data: string) {
+    if (scanHandled.current) return;
+    scanHandled.current = true;
+    setScanning(false);
+    const found = /^maintenance:\/\/asset\/([0-9a-f-]{36})$/i.exec(data.trim());
+    if (!found) { Alert.alert('Invalid machine QR', 'Scan a QR label generated from the Assets page.'); return; }
+    try {
+      const asset = assets.find((item) => item.id === found[1]) ?? await call<Asset>(`/assets/${found[1]}`);
+      setAssets((current) => current.some((item) => item.id === asset.id) ? current : [...current, asset]);
+      setAssetId(asset.id);
+    } catch { Alert.alert('Machine not found', 'This machine is not available to your account.'); }
+  }
+  if (scanning) return <View style={s.flex}><CameraView style={s.flex} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => void handleScan(data)} /><Button label="Cancel scan" color={c.panel} onPress={() => setScanning(false)} /></View>;
   return <View style={s.flex}><ScrollView style={s.scroll} contentContainerStyle={{ paddingBottom: 20 }}><Text style={s.title}>Raise ticket</Text><Text style={s.muted}>Tell the technician what broke</Text>
-    <Text style={s.fieldLabel}>Machine</Text><Pressable accessibilityRole="button" onPress={() => setPicker(true)} style={s.selectRow}><Text style={s.inputText}>{chosen ? `${chosen.name} · ${chosen.site.name}` : 'Choose a machine'}</Text><Text style={s.muted}>Change</Text></Pressable>
-    <Pressable accessibilityRole="button" style={s.outlineButton} onPress={async () => { if (!cameraPermission?.granted) { const result = await requestCameraPermission(); if (!result.granted) return; } setScanning(true); }}><Text style={s.outlineText}>Scan machine QR code instead</Text></Pressable>
+    <Text style={s.fieldLabel}>Machine</Text><Pressable accessibilityRole="button" onPress={() => setPicker(true)} style={s.selectRow}><Text style={s.inputText}>{chosen ? `${chosen.name}${chosen.machineCode ? ` (${chosen.machineCode})` : ``} · ${chosen.site.name}` : 'Choose a machine'}</Text><Text style={s.muted}>Change</Text></Pressable>
+    <Pressable accessibilityRole="button" style={s.outlineButton} onPress={async () => { if (!cameraPermission?.granted) { const result = await requestCameraPermission(); if (!result.granted) return; } scanHandled.current = false; setScanning(true); }}><Text style={s.outlineText}>Scan machine QR code instead</Text></Pressable>
     <Text style={s.fieldLabel}>Photo</Text><Pressable accessibilityRole="button" onPress={() => Alert.alert('Machine photo', 'Choose how to add the photo', [{ text: 'Take photo', onPress: () => void choosePhoto(true) }, { text: 'Choose from gallery', onPress: () => void choosePhoto(false) }, { text: 'Cancel', style: 'cancel' }])} style={s.photoInput}>{photo ? <Image source={{ uri: photo.uri }} style={s.photoPreview} /> : <Text style={s.photoPrompt}>Tap to take a photo of the machine</Text>}</Pressable>
     <Text style={s.fieldLabel}>What is wrong?</Text><TextInput style={[s.textInput, s.description]} multiline value={description} onChangeText={setDescription} placeholder="Describe what happened" placeholderTextColor={c.muted} />
     <Text style={s.fieldLabel}>Priority</Text><View style={s.priorityRow}>{([['LOW', 'Low'], ['NORMAL', 'Medium'], ['HIGH', 'High'], ['CRITICAL', 'Critical']] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: priority === value }} onPress={() => setPriority(value)} style={[s.priorityChip, priority === value && s.priorityActive]}><Text style={[s.priorityText, priority === value && s.priorityTextActive]}>{label}</Text></Pressable>)}</View>
+    <Text style={s.fieldLabel}>Send to technicians</Text><Text style={s.muted}>Leave all unselected to notify every technician at this factory.</Text>{technicians.map((technician) => <Pressable key={technician.id} accessibilityRole="checkbox" accessibilityState={{ checked: technicianIds.includes(technician.id) }} onPress={() => setTechnicianIds((ids) => ids.includes(technician.id) ? ids.filter((id) => id !== technician.id) : [...ids, technician.id])} style={s.selectRow}><Text style={s.inputText}>{technician.user.name || technician.user.email}</Text><Text style={s.muted}>{technicianIds.includes(technician.id) ? 'Selected' : 'Select'}</Text></Pressable>)}
     {error && <Text style={s.error}>{error}</Text>}
   </ScrollView><View style={s.footer}><Button label={busy ? 'Sending…' : 'Send to technicians'} disabled={busy || !chosen || !photo || description.trim().length < 5} onPress={() => void submit()} /></View>
-    <Modal visible={picker} transparent animationType="slide" onRequestClose={() => setPicker(false)}><View style={s.modalBackdrop}><View style={s.modalSheet}><Text style={s.title}>Choose a machine</Text><ScrollView>{assets.map((asset) => <Pressable key={asset.id} onPress={() => { setAssetId(asset.id); setPicker(false); }} style={s.ticketRow}><Text style={s.ticketName}>{asset.name} · {asset.site.name}</Text></Pressable>)}</ScrollView><Button label="Cancel" color={c.panel2} onPress={() => setPicker(false)} /></View></View></Modal>
+    <Modal visible={picker} transparent animationType="slide" onRequestClose={() => setPicker(false)}><View style={s.modalBackdrop}><View style={s.modalSheet}><Text style={s.title}>Choose a machine</Text><ScrollView>{assets.map((asset) => <Pressable key={asset.id} onPress={() => { setAssetId(asset.id); setPicker(false); }} style={s.ticketRow}><Text style={s.ticketName}>{asset.name}{asset.machineCode ? ` (${asset.machineCode})` : ``} · {asset.site.name}</Text></Pressable>)}</ScrollView><Button label="Cancel" color={c.panel2} onPress={() => setPicker(false)} /></View></View></Modal>
   </View>;
 }
 
@@ -100,7 +141,7 @@ function TicketStatus({ ticket, token, now, call, onUpdated, onBack }: { ticket:
   return <View style={s.flex}><ScrollView style={s.scroll}><View style={s.detailHeader}><Text style={s.muted}>{ticket.ticketNo} · {ticket.asset.name}</Text><Text style={[s.statusBadge, { backgroundColor: resolved ? c.green : c.blue }]}>{resolved ? 'FIXED' : ticket.status === 'REPAIR_IN_PROGRESS' ? 'IN REPAIR' : ticket.status}</Text></View>
     {resolved ? <><Text style={s.title}>{technician} says it is fixed</Text><Text style={s.muted}>Resolved at {ticket.resolvedAt ? timeOfDay(ticket.resolvedAt) : '—'}</Text></> : ticket.status === 'REPAIR_IN_PROGRESS' ? <><Text style={s.centerHint}>Expected back up in</Text><Text style={s.bigTimer}>{time(remaining)}</Text><Text style={s.centerHint}>Estimated by {technician}{ticket.etaAt ? ` at ${timeOfDay(ticket.etaAt)}` : ''}</Text><View style={s.progressTrack}><View style={[s.progressFill, { width: `${progress}%` }]} /></View></> : <><Text style={s.title}>{ticket.status === 'RAISED' ? 'Waiting for a technician' : 'Technician is diagnosing'}</Text><Text style={s.muted}>{ticket.status === 'RAISED' ? `Acceptance window: ${time(Date.parse(ticket.acceptDeadlineAt) - now)} left` : `${technician} is checking the machine`}</Text></>}
     {ticket.diagnosis && <View style={s.infoCard}><Text style={s.cardTitle}>{resolved ? 'What was done' : 'Diagnosis'}</Text><Text style={s.cardText}>{ticket.diagnosis}</Text></View>}
-    {resolved ? <><View style={s.infoCard}><View style={s.infoRow}><Text style={s.cardText}>Downtime</Text><Text style={s.cardTitle}>{time((ticket.resolvedAt ? Date.parse(ticket.resolvedAt) : now) - Date.parse(ticket.brokenSince))}</Text></View><View style={s.infoRow}><Text style={s.cardText}>Machine status</Text><Text style={[s.cardTitle, { color: c.green }]}>Running</Text></View></View><Text style={s.fieldLabel}>Add a note (optional)</Text><TextInput style={[s.textInput, s.description]} multiline value={note} onChangeText={setNote} placeholder="Machine checked and running normally" placeholderTextColor={c.muted} /></> : <View style={s.infoCard}><Text style={s.cardTitle}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.cardText}>{timeOfDay(event.createdAt)}  {event.type.replaceAll('_', ' ').toLowerCase()}</Text>)}</View>}
+    {resolved ? <><View style={s.infoCard}><View style={s.infoRow}><Text style={s.cardText}>Downtime</Text><Text style={s.cardTitle}>{time((ticket.resolvedAt ? Date.parse(ticket.resolvedAt) : now) - Date.parse(ticket.brokenSince))}</Text></View><View style={s.infoRow}><Text style={s.cardText}>Machine status</Text><Text style={[s.cardTitle, { color: c.green }]}>Running</Text></View></View><Text style={s.fieldLabel}>Add a note (optional)</Text><TextInput style={[s.textInput, s.description]} multiline value={note} onChangeText={setNote} placeholder="Machine checked and running normally" placeholderTextColor={c.muted} /></> : <View style={s.infoCard}><Text style={s.cardTitle}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.cardText}>{timeOfDay(event.createdAt)}  {event.type.replaceAll('_', ' ').toLowerCase()}{event.type === 'TICKET_TRANSFERRED' ? ` to ${event.details?.toTechnicianName || 'another technician'}: ${event.details?.reason || ''}` : ''}</Text>)}</View>}
   </ScrollView><View style={s.footer}>{resolved ? <><Button label={busy ? 'Closing…' : 'Confirm and close ticket'} color={c.green} disabled={busy} onPress={() => void action('close')} /><Button label="Problem is back, reopen" color={c.panel} disabled={busy} onPress={() => Alert.alert('Reopen this ticket?', 'This will notify technicians again and restart the acceptance timer.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Reopen', onPress: () => void action('reopen') }])} /></> : <Button label={`Call ${technician}`} color={c.panel} onPress={() => ticket.assignedTo?.user.phone ? void Linking.openURL(`tel:${ticket.assignedTo.user.phone}`).catch(() => Alert.alert('Could not open dialer', 'Check phone calling permissions.')) : Alert.alert('Phone number unavailable', 'Ask the owner to add this technician’s number on the web Users page.')} />}</View></View>;
 }
 

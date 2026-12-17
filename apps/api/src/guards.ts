@@ -27,6 +27,7 @@ export class AccessGuard implements CanActivate {
       include: { sites: { select: { siteId: true } } },
     }));
     if (!current) throw new UnauthorizedException();
+    if (current.role === 'SITE_MANAGER' && (current.allSites || current.sites.length !== 1)) throw new ForbiddenException('Factory head must be assigned to exactly one factory');
     request.user = { ...claims, role: current.role, allSites: current.allSites, siteIds: current.sites.map((site) => site.siteId) };
     return true;
   }

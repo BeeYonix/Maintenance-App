@@ -21,5 +21,5 @@ export default function RootLayout() {
     if (last) openTicket(last);
     return () => subscription.remove();
   }, []);
-  return <Stack screenOptions={{ headerShown: false }} />;
+  return <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#111827' }, animation: 'none' }} />;
 }

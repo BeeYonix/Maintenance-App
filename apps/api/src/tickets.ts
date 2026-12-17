@@ -3,6 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import type { TicketStatus } from '@prisma/client';
 import { commentSchema, createTicketSchema, diagnosisSchema, etaSchema, resolveWorkflowSettings, ticketListQuerySchema, type SiteWorkflowOverrides, type WorkflowSettings } from '@maintenance/shared';
 import { AccessGuard, CurrentUser, SiteAccessGuard } from './guards';
@@ -14,6 +15,7 @@ import { assertTicketTransition } from './ticket-state';
 import { MAX_TICKET_IMAGE_BYTES, validateTicketImage } from './ticket-image';
 
 type Upload = { buffer: Buffer; size: number; mimetype: string } | undefined;
+const transferSchema = z.object({ technicianId: z.string().uuid(), reason: z.string().trim().min(5).max(500) }).strict();
 const detailInclude = {
   asset: { select: { id: true, name: true, status: true } },
   site: { select: { id: true, name: true, code: true } },
@@ -47,6 +49,11 @@ export class TicketsService {
         const asset = await tx.asset.findFirst({ where: { id: data.assetId, organizationId: user.orgId }, select: { id: true, siteId: true, site: { select: { code: true } } } });
         if (!asset) throw new NotFoundException('Asset not found');
         assertSiteScope(user, asset.siteId);
+        const technicianIds = [...new Set(data.technicianIds)];
+        if (technicianIds.length) {
+          const eligible = await tx.membership.count({ where: { id: { in: technicianIds }, organizationId: user.orgId, role: 'TECHNICIAN', active: true, OR: [{ allSites: true }, { sites: { some: { siteId: asset.siteId } } }] } });
+          if (eligible !== technicianIds.length) throw new BadRequestException('Select active technicians assigned to this factory');
+        }
         const [organizationSettings, siteSettings, openTicket] = await Promise.all([
           tx.organizationSettings.findUnique({ where: { organizationId: user.orgId } }),
           tx.siteSettings.findFirst({ where: { organizationId: user.orgId, siteId: asset.siteId } }),
@@ -65,7 +72,7 @@ export class TicketsService {
         const now = new Date();
         const ticket = await tx.ticket.create({ data: {
           id, organizationId: user.orgId, siteId: asset.siteId, assetId: asset.id, ticketNo,
-          raisedByMembershipId: user.membershipId, description: data.description, priority: data.priority,
+          raisedByMembershipId: user.membershipId, description: data.description, priority: data.priority, targetTechnicianIds: technicianIds,
           status: 'RAISED', acceptDeadlineAt: new Date(now.getTime() + settings.acceptTimeoutSeconds * 1000), brokenSince: now,
         } });
         await tx.asset.update({ where: { id: asset.id }, data: { status: 'BROKEN' } });
@@ -110,7 +117,7 @@ export class TicketsService {
         ? { OR: [{ siteId: { in: user.siteIds } }, { siteId: { in: fallbackSiteIds }, status: 'RAISED' as const, isEscalated: true }] }
         : { siteId: { in: user.siteIds } };
       const rows = await tx.ticket.findMany({
-        where: { organizationId: user.orgId, ...(siteScope ? { AND: [siteScope, ...(requestedSiteId ? [{ siteId: requestedSiteId }] : []), ...(input.status ? [{ status: input.status }] : [])] } : { ...(requestedSiteId ? { siteId: requestedSiteId } : {}), ...(input.status ? { status: input.status } : {}) }) },
+        where: { organizationId: user.orgId, ...(siteScope ? { AND: [siteScope, ...(requestedSiteId ? [{ siteId: requestedSiteId }] : []), ...(input.status ? [{ status: input.status }] : [])] } : { ...(requestedSiteId ? { siteId: requestedSiteId } : {}), ...(input.status ? { status: input.status } : {}) }), ...(user.role === 'TECHNICIAN' ? { OR: [{ status: { not: 'RAISED' as const } }, { targetTechnicianIds: { isEmpty: true } }, { targetTechnicianIds: { has: user.membershipId } }, { isEscalated: true }] } : {}) },
         ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
         take: input.limit + 1, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: detailInclude,
       });
@@ -120,10 +127,37 @@ export class TicketsService {
     });
   }
 
+  async report(user: Principal, siteCode?: string) {
+    if (!['OWNER', 'ADMIN', 'SITE_MANAGER'].includes(user.role)) throw new ForbiddenException();
+    return this.prisma.tenant(user.orgId, async (tx) => {
+      const site = siteCode ? await tx.site.findFirst({ where: { organizationId: user.orgId, code: siteCode.toUpperCase() }, select: { id: true } }) : null;
+      if (siteCode && !site) throw new NotFoundException('Factory not found');
+      if (site && !user.allSites && !user.siteIds.includes(site.id)) throw new ForbiddenException();
+      const tickets = await tx.ticket.findMany({ where: { organizationId: user.orgId, siteId: site ? site.id : { in: user.allSites ? undefined : user.siteIds } }, orderBy: { createdAt: 'desc' }, select: { ticketNo: true, description: true, status: true, brokenSince: true, resolvedAt: true, createdAt: true, asset: { select: { id: true, name: true } }, site: { select: { name: true } }, raisedBy: { select: { user: { select: { name: true, email: true } } } }, assignedTo: { select: { user: { select: { name: true, email: true } } } } } });
+      const completed = tickets.filter((ticket) => ticket.resolvedAt);
+      const machineTotals = new Map<string, { minutes: number; count: number }>();
+      for (const ticket of completed) {
+        const current = machineTotals.get(ticket.asset.id) ?? { minutes: 0, count: 0 };
+        current.minutes += Math.max(0, (ticket.resolvedAt!.getTime() - ticket.brokenSince.getTime()) / 60000);
+        current.count += 1;
+        machineTotals.set(ticket.asset.id, current);
+      }
+      const totalDowntimeMinutes = [...machineTotals.values()].reduce((sum, machine) => sum + machine.minutes, 0);
+      const averageDowntimeMinutes = completed.length ? Math.round(totalDowntimeMinutes / completed.length) : null;
+      return { totalDowntimeMinutes: Math.round(totalDowntimeMinutes), averageDowntimeMinutes, completedCount: completed.length, rows: tickets.map((ticket) => {
+        const machine = machineTotals.get(ticket.asset.id);
+        return { ...ticket, downtimeMinutes: ticket.resolvedAt ? Math.round(Math.max(0, (ticket.resolvedAt.getTime() - ticket.brokenSince.getTime()) / 60000)) : null,
+          machineTotalDowntimeMinutes: machine ? Math.round(machine.minutes) : null,
+          machineAverageDowntimeMinutes: machine ? Math.round(machine.minutes / machine.count) : null };
+      }) };
+    });
+  }
+
   async get(user: Principal, ticketId: string) {
     const ticket = await this.prisma.tenant(user.orgId, (tx) => tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, include: detailInclude }));
     if (!ticket) throw new NotFoundException();
     await this.assertTicketScope(user, ticket);
+    if (user.role === 'TECHNICIAN' && ticket.status === 'RAISED' && !ticket.isEscalated && ticket.targetTechnicianIds.length && !ticket.targetTechnicianIds.includes(user.membershipId)) throw new ForbiddenException();
     const attachments = await Promise.all(ticket.attachments.map(async (attachment) => ({ ...attachment, url: await this.storage.readUrl(attachment.storageKey) })));
     return { ...ticket, attachments };
   }
@@ -142,10 +176,11 @@ export class TicketsService {
   async accept(user: Principal, ticketId: string) {
     requireRole(user, 'TECHNICIAN');
     const result = await this.prisma.tenant(user.orgId, async (tx) => {
-      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, status: true, isEscalated: true, assignedToMembershipId: true } });
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, status: true, isEscalated: true, assignedToMembershipId: true, targetTechnicianIds: true } });
       if (!ticket) throw new NotFoundException();
       await this.assertTicketScope(user, ticket);
       assertTicketTransition(ticket.status, 'ACCEPTED');
+      if (ticket.targetTechnicianIds.length && !ticket.targetTechnicianIds.includes(user.membershipId) && !ticket.isEscalated) throw new ForbiddenException('This ticket was sent to other technicians');
       const now = new Date();
       const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RAISED', assignedToMembershipId: null }, data: { status: 'ACCEPTED', assignedToMembershipId: user.membershipId, acceptedAt: now } });
       if (updated.count !== 1) throw new ConflictException({ code: 'TICKET_ALREADY_ACCEPTED', message: 'Another technician has already accepted this ticket' });
@@ -153,6 +188,36 @@ export class TicketsService {
       return { siteId: ticket.siteId, ticket: await tx.ticket.findUniqueOrThrow({ where: { id: ticketId }, include: detailInclude }) };
     });
     await this.notifications.ticketEvent({ organizationId: user.orgId, siteId: result.siteId, ticketId, event: 'accepted' });
+    return result.ticket;
+  }
+
+  async transfer(user: Principal, ticketId: string, input: unknown) {
+    requireRole(user, 'TECHNICIAN');
+    const { technicianId, reason } = transferSchema.parse(input);
+    if (technicianId === user.membershipId) throw new BadRequestException('Select another technician');
+    const result = await this.prisma.tenant(user.orgId, async (tx) => {
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { siteId: true, assetId: true, status: true, assignedToMembershipId: true, etaAt: true, etaMinutes: true, diagnosis: true, brokenSince: true } });
+      if (!ticket) throw new NotFoundException();
+      if (ticket.assignedToMembershipId !== user.membershipId || !['ACCEPTED', 'REPAIR_IN_PROGRESS'].includes(ticket.status)) throw new ForbiddenException('Only the assigned technician can transfer an active ticket');
+      const recipient = await tx.membership.findFirst({ where: { id: technicianId, organizationId: user.orgId, role: 'TECHNICIAN', active: true, OR: [{ allSites: true }, { sites: { some: { siteId: ticket.siteId } } }] }, select: { id: true, user: { select: { name: true } } } });
+      if (!recipient) throw new BadRequestException('Select an active technician assigned to this factory');
+      const [siteSettings, organizationSettings] = await Promise.all([
+        tx.siteSettings.findFirst({ where: { organizationId: user.orgId, siteId: ticket.siteId } }),
+        tx.organizationSettings.findUnique({ where: { organizationId: user.orgId } }),
+      ]);
+      const settings = resolveWorkflowSettings(siteSettings as SiteWorkflowOverrides | null, organizationSettings as Partial<WorkflowSettings> | null);
+      const now = new Date();
+      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: ticket.status, assignedToMembershipId: user.membershipId }, data: {
+        status: 'RAISED', assignedToMembershipId: null, targetTechnicianIds: [technicianId], acceptedAt: null,
+        acceptDeadlineAt: new Date(now.getTime() + settings.acceptTimeoutSeconds * 1000),
+        diagnosis: null, etaMinutes: null, etaAt: null, etaOverrunAt: null, isEscalated: false,
+      } });
+      if (updated.count !== 1) throw new ConflictException('Ticket changed before it could be transferred');
+      await tx.asset.update({ where: { id: ticket.assetId }, data: { status: 'BROKEN' } });
+      await tx.ticketEvent.create({ data: { organizationId: user.orgId, ticketId, actorMembershipId: user.membershipId, type: 'TICKET_TRANSFERRED', fromStatus: ticket.status, toStatus: 'RAISED', details: { fromTechnicianId: user.membershipId, toTechnicianId: technicianId, toTechnicianName: recipient.user.name, reason, previousEtaAt: ticket.etaAt?.toISOString() ?? null, previousEtaMinutes: ticket.etaMinutes, previousDiagnosis: ticket.diagnosis, brokenSince: ticket.brokenSince.toISOString() } } });
+      return { siteId: ticket.siteId, ticket: await tx.ticket.findUniqueOrThrow({ where: { id: ticketId }, include: detailInclude }) };
+    });
+    await this.notifications.ticketEvent({ organizationId: user.orgId, siteId: result.siteId, ticketId, event: 'transferred' });
     return result.ticket;
   }
 
@@ -255,7 +320,7 @@ export class TicketsService {
       const now = new Date();
       const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RESOLVED_BY_TECH' }, data: {
         status: 'RAISED', assignedToMembershipId: null, acceptedAt: null, diagnosis: null, etaMinutes: null, etaAt: null,
-        etaOverrunAt: null, resolvedAt: null, closedAt: null, isEscalated: false, brokenSince: now,
+        etaOverrunAt: null, resolvedAt: null, closedAt: null, isEscalated: false,
         acceptDeadlineAt: new Date(now.getTime() + settings.acceptTimeoutSeconds * 1000),
       } });
       if (updated.count !== 1) throw new ConflictException({ code: 'INVALID_TICKET_TRANSITION', message: 'Ticket changed before it was reopened' });
@@ -302,9 +367,11 @@ export class TicketsController {
   constructor(private readonly tickets: TicketsService) {}
   @Post() @UseInterceptors(FileInterceptor('photo', { limits: { fileSize: MAX_TICKET_IMAGE_BYTES } })) create(@CurrentUser() user: Principal, @Body() body: unknown, @UploadedFile() photo?: Upload) { return this.tickets.create(user, body, photo); }
   @Get() list(@CurrentUser() user: Principal, @Query() query: unknown) { return this.tickets.list(user, query); }
+  @Get('report') report(@CurrentUser() user: Principal, @Query('siteCode') siteCode?: string) { return this.tickets.report(user, siteCode); }
   @Get(':ticketId') get(@CurrentUser() user: Principal, @Param('ticketId') id: string) { return this.tickets.get(user, id); }
   @Get(':ticketId/photo/:attachmentId') photo(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Param('attachmentId') attachmentId: string, @Res() response: Response) { return this.tickets.photo(user, id, attachmentId, response); }
   @Post(':ticketId/accept') accept(@CurrentUser() user: Principal, @Param('ticketId') id: string) { return this.tickets.accept(user, id); }
+  @Post(':ticketId/transfer') transfer(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.transfer(user, id, body); }
   @Post(':ticketId/diagnosis') diagnose(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.diagnose(user, id, body); }
   @Patch(':ticketId/eta') reviseEta(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.reviseEta(user, id, body); }
   @Post(':ticketId/resolve') resolve(@CurrentUser() user: Principal, @Param('ticketId') id: string) { return this.tickets.resolve(user, id); }

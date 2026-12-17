@@ -1,6 +1,6 @@
 # Implementation Backlog
 
-Updated: 2026-12-05
+Updated: 2026-12-17
 
 This file tracks work intentionally deferred, incomplete verification, and phases that have not started. Update it at the end of each phase: move completed items to **Done**, add newly discovered gaps, and keep the next phase marked **Not started** until requested.
 
@@ -77,6 +77,13 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 
 ## Current verification status
 
+- [x] Add OWNER sign-in to the mobile app and build the owner dashboard, machine status drilldowns, alerts, tickets, ticket detail, sites, assets, users, owners, approvals, workflow settings, branding, billing, and More screens from the supplied mobile designs. Connect supported actions to the existing API.
+- [ ] Verify every owner mobile screen on a physical Android device with a real owner account, including logo/photo rendering, factory filters, invitations, approvals, and ticket instructions. The new source passes mobile TypeScript checking, but it has not been rebuilt into an APK or tested on a phone yet.
+- [ ] Replace the owner mobile web handoffs for CSV import, factory workflow overrides, and platform administration with native flows if those operations are needed on a phone. Billing plan changes remain web based by design.
+- [x] Add shared mobile motion presets for owner tab fades and drilldowns, supervisor raise-ticket sheet and detail, technician diagnosis and repair stages, and auth entry. Add reduced-motion handling, Android Back handling, press feedback, first-six-row staggering, loading skeletons, and a hidden development transition lab.
+- [ ] Verify the new motion on a mid-range physical Android phone in a development build: 50-row scrolling, notification/deep-link launch, Android back gesture, reduced-motion setting, and the technician alert-close-to-diagnosis sequence. The app has state-driven views inside one Expo route, so the transitions use animated screen containers; native stack parallax and drag-to-dismiss are not yet implemented.
+- [ ] If custom native-style parallax, swipe-down sheet dismissal, and sliding filter indicators remain required after device review, convert the state-driven mobile views to real stack routes. The current mobile package has no ESLint or test script; TypeScript and `git diff --check` are the available local checks for this motion change.
+
 - [x] Add owner-managed organization name and logo branding, available to web and mobile members; branding refreshes in active clients.
 - [x] Add a mobile ticket-created confirmation, screen transitions, and a dedicated audible Android channel for new-ticket push alerts to technicians.
 - [x] Keep accepted and repair tickets visible in the technician Active tickets screen; add foreground ticket alerts and visible notification registration status in More.
@@ -103,3 +110,34 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - Retry supervisor ticket creation with a photo on the physical Expo Go device; TypeScript passes, but the Android export attempt hit a local Node out-of-memory error and does not verify the upload request.
 - Check the new owner web layout in a browser at desktop and mobile widths using an organization with live tickets. Verify authenticated ticket photos, alert acknowledgement, CSV export, and the call/instruction actions. Last-active timestamps are not currently recorded by the API, so the Users table shows a dash.
 - Check the animated mobile sign-in screen on a physical Android phone and an iPhone, including keyboard overlap, reduced-motion setting, and successful supervisor and technician sign-ins.
+
+- [x] Apply migration 20261216000000_ticket_targets to local PostgreSQL and verify targeted technician delivery and acceptance with database integration tests (14 passed).
+- [ ] Apply the migration on hosted PostgreSQL and verify Excel import and owner downtime reporting with real factory data.
+- [ ] Rebuild the Android APK and deploy API/web after the new ticket-routing and import changes are verified. The previously built APK does not include them.
+
+## Factory head rollout
+
+- [x] Use the existing `SITE_MANAGER` role as a factory head, require one assigned factory, permit dashboard/alerts/tickets, staff invitations, and asset management within that factory, and block owner/category/workflow administration.
+- [x] Allow factory heads to sign in to the web and mobile dashboards with factory-scoped navigation. PostgreSQL integration tests and API, web, and mobile TypeScript checks pass locally.
+- [ ] Configure phone or WhatsApp OTP and invitation delivery. Current invitation acceptance still uses an email/password link and depends on SMTP; the proposed phone login flow is not implemented or verified.
+- [ ] Deploy the API/web changes and rebuild an Android APK, then test owner invitation of a factory head and that head's staff invitation, asset import, alerts, and ticket access using separate factory accounts.
+
+## Shared WhatsApp invitation and phone sign-in
+
+- [x] Add a shared Meta Cloud API sender adapter, phone invitation and OTP endpoints, hashed single-use five-minute codes, factory-scoped WhatsApp invitations, mobile phone sign-in, responsive setup/download pages, and dashboard invite screens in the current dark theme. The local PostgreSQL migration and 14 foundation integration tests pass; API, web, and mobile TypeScript checks pass.
+- [ ] Connect the company's WhatsApp Business Platform number, create and approve the utility invitation and authentication copy-code templates, and set private VPS variables listed in `WHATSAPP_PLATFORM_SETUP.md`. No number or token is needed in source code.
+- [ ] Rebuild and publish a current Android APK as `maintenance-latest.apk`; verify `/download` serves that build. The current download page intentionally shows unavailable until the file is present.
+- [ ] Apply the new migrations to hosted PostgreSQL after checking for duplicate existing user phone numbers, deploy API/web, and test real WhatsApp delivery, OTP sign-in, invitation resend, and role/factory isolation with two phones.
+
+## Technician ticket transfer
+
+- [x] Add same-factory technician transfer with a required reason, a new acceptance deadline, recipient alert, and transfer timeline. The original `brokenSince` stays unchanged so owner counters and downtime reports continue from the first breakdown. API, web, and mobile TypeScript checks pass.
+- [x] Freeze displayed downtime at `resolvedAt` when the technician marks the repair complete. Supervisor closure remains a separate verification timestamp, and reopening the same unresolved ticket retains its original breakdown start. The API report already averages `resolvedAt - brokenSince`; owner web and mobile ticket displays now use the same endpoints.
+- [x] Run the PostgreSQL integration suite against the local test database after Docker started; all 16 foundation tests pass, including transfer and resolution-based downtime.
+- [ ] Verify transfer, buzzer, missed-acceptance owner alert, and continuous downtime on two physical phones.
+- [ ] Deploy the API/web changes and rebuild the Android APK before testing this feature on the installed app.
+
+## Unitwise machine workbook import
+
+- [x] Accept the supplied four-tab `u-1` to `u-4` Excel layout, read all 64 machine rows, match each unit to exactly one accessible factory, retain Code No, capacity/size, installation year, make, and operation details, and report sheet/row errors. Local migration and importer tests pass.
+- [ ] Apply the asset metadata migration on hosted PostgreSQL and deploy the API/web changes. The current hosted app and installed APK do not contain this import update.
