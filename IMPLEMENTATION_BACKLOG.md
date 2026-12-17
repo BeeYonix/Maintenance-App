@@ -119,15 +119,16 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 
 - [x] Use the existing `SITE_MANAGER` role as a factory head, require one assigned factory, permit dashboard/alerts/tickets, staff invitations, and asset management within that factory, and block owner/category/workflow administration.
 - [x] Allow factory heads to sign in to the web and mobile dashboards with factory-scoped navigation. PostgreSQL integration tests and API, web, and mobile TypeScript checks pass locally.
-- [ ] Configure phone or WhatsApp OTP and invitation delivery. Current invitation acceptance still uses an email/password link and depends on SMTP; the proposed phone login flow is not implemented or verified.
-- [ ] Deploy the API/web changes and rebuild an Android APK, then test owner invitation of a factory head and that head's staff invitation, asset import, alerts, and ticket access using separate factory accounts.
+- [ ] Configure the WhatsApp Cloud API sender and approved templates to activate phone invitations and OTP. Email invitations still require a working SMTP sender.
+- [ ] Test owner invitation of a factory head and that head's staff invitation, asset import, alerts, and ticket access using separate factory accounts on the deployed release.
 
 ## Shared WhatsApp invitation and phone sign-in
 
 - [x] Add a shared Meta Cloud API sender adapter, phone invitation and OTP endpoints, hashed single-use five-minute codes, factory-scoped WhatsApp invitations, mobile phone sign-in, responsive setup/download pages, and dashboard invite screens in the current dark theme. The local PostgreSQL migration and 14 foundation integration tests pass; API, web, and mobile TypeScript checks pass.
 - [ ] Connect the company's WhatsApp Business Platform number, create and approve the utility invitation and authentication copy-code templates, and set private VPS variables listed in `WHATSAPP_PLATFORM_SETUP.md`. No number or token is needed in source code.
-- [ ] Rebuild and publish a current Android APK as `maintenance-latest.apk`; verify `/download` serves that build. The current download page intentionally shows unavailable until the file is present.
-- [ ] Apply the new migrations to hosted PostgreSQL after checking for duplicate existing user phone numbers, deploy API/web, and test real WhatsApp delivery, OTP sign-in, invitation resend, and role/factory isolation with two phones.
+- [x] Build and publish signed Android v0.1.3 (version code 4) as `maintenance-latest.apk`; the `/download` page and versioned APK URL return 200.
+- [x] Back up hosted PostgreSQL, apply the five release migrations, and deploy the API/web on 2026-12-17. Public pages return 200 and protected API endpoints return 401 without a session.
+- [ ] Test real WhatsApp delivery, OTP sign-in, invitation resend, and role/factory isolation with two phones after provider setup.
 
 ## Technician ticket transfer
 
@@ -135,9 +136,15 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [x] Freeze displayed downtime at `resolvedAt` when the technician marks the repair complete. Supervisor closure remains a separate verification timestamp, and reopening the same unresolved ticket retains its original breakdown start. The API report already averages `resolvedAt - brokenSince`; owner web and mobile ticket displays now use the same endpoints.
 - [x] Run the PostgreSQL integration suite against the local test database after Docker started; all 16 foundation tests pass, including transfer and resolution-based downtime.
 - [ ] Verify transfer, buzzer, missed-acceptance owner alert, and continuous downtime on two physical phones.
-- [ ] Deploy the API/web changes and rebuild the Android APK before testing this feature on the installed app.
+- [x] Deploy the API/web changes and rebuild the Android APK (v0.1.3).
 
 ## Unitwise machine workbook import
 
 - [x] Accept the supplied four-tab `u-1` to `u-4` Excel layout, read all 64 machine rows, match each unit to exactly one accessible factory, retain Code No, capacity/size, installation year, make, and operation details, and report sheet/row errors. Local migration and importer tests pass.
-- [ ] Apply the asset metadata migration on hosted PostgreSQL and deploy the API/web changes. The current hosted app and installed APK do not contain this import update.
+- [x] Apply the asset metadata migration on hosted PostgreSQL and deploy the API/web changes. Android v0.1.3 is published; device installation remains to be confirmed.
+
+## Release verification remaining
+
+- [ ] Fix mobile TypeScript errors in existing Reanimated animation components. Android v0.1.3 bundled and built successfully, but @maintenance/mobile typecheck currently fails in those components.
+- [ ] Replace the production placeholder SMTP host; email verification, email invitations, and critical email fallback are failing until a real sender is configured.
+- [ ] Install v0.1.3 on a physical phone and verify sign-in, ticket transfer, QR scan, sound, and the owner report against the deployed API.
