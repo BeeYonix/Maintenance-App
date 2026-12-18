@@ -124,7 +124,14 @@ function Workspace({ tokens: initialTokens, setTokens, ownerUnlocked, onLock, on
   React.useEffect(() => { const timer = setInterval(() => { if (AppState.currentState === 'active') void call<OrganizationBranding>('/organization/branding').then(setBranding).catch(() => undefined); }, 30_000); return () => clearInterval(timer); }, [call]);
   React.useEffect(() => { screenTransition.setValue(0); Animated.timing(screenTransition, { toValue: 1, duration: 190, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(); }, [tab, deepTicket?.id, screenTransition]);
   React.useEffect(() => { if (typeof params.ticketId !== 'string') return; setTab(ticketNotificationRoute(me?.role ?? '', params.ticketId).tab); void call<Ticket>(`/tickets/${params.ticketId}`).then(setDeepTicket).catch(() => setDeepTicket(null)); }, [params.ticketId, me?.role, call]);
-  React.useEffect(() => { if (!me) return; void registerPush(call).then(setPushStatus).catch(() => setPushStatus('Ticket alerts are unavailable. Check phone notification settings.')); const sub = Notifications.addNotificationResponseReceivedListener((response) => { const ticketId = response.notification.request.content.data?.ticketId; if (typeof ticketId === 'string') void Linking.openURL(ticketNotificationRoute(me.role, ticketId).url).catch(() => undefined); }); return () => sub.remove(); }, [me?.membershipId, me?.role, call]);
+  React.useEffect(() => {
+    if (!me) return;
+    void registerPush(call).then(setPushStatus).catch(() => setPushStatus('Ticket alerts are unavailable. Check phone notification settings.'));
+    const sub = Notifications.addPushTokenListener((token) => {
+      if (Platform.OS === 'android' && typeof token.data === 'string') void call('/devices/register', { method: 'POST', body: JSON.stringify({ expoPushToken: token.data, platform: 'android' }) }).catch(() => undefined);
+    });
+    return () => sub.remove();
+  }, [me?.membershipId, me?.role, call]);
   React.useEffect(() => { const sub = AppState.addEventListener('change', (state) => { if (state === 'active') { void queryClient.invalidateQueries(); void call<Site[]>('/sites').then(setSites).catch(() => undefined); void call<OrganizationBranding>('/organization/branding').then(setBranding).catch(() => undefined); } }); return () => sub.remove(); }, [call, queryClient]);
   const allowed = me ? roleTabsFor(me.role) : [];
   async function signOut() { await storeTokens(null); onSignOut(); }
@@ -141,7 +148,7 @@ async function registerPush(call: <T,>(path: string, init?: RequestInit) => Prom
   if (!Device.isDevice) return 'Ticket sounds require a physical device.';
   if (Platform.OS === 'android') {
     try {
-      await Notifications.setNotificationChannelAsync('TicketAlertsV2', { name: 'New maintenance tickets', importance: Notifications.AndroidImportance.MAX, sound: 'ticket_alert_notification.wav', vibrationPattern: [0, 450, 250, 450] });
+      await Notifications.setNotificationChannelAsync('TicketAlertsV2', { name: 'New maintenance tickets', description: 'Sound and vibration for new technician tickets', importance: Notifications.AndroidImportance.MAX, sound: 'ticket_alert_notification.wav', enableVibrate: true, vibrationPattern: [0, 450, 250, 450], lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC });
       ticketAlertChannelReady = true;
       await Notifications.setNotificationChannelAsync('Critical', { name: 'Critical', importance: Notifications.AndroidImportance.MAX, sound: 'default' });
       await Notifications.setNotificationChannelAsync('Normal', { name: 'Normal', importance: Notifications.AndroidImportance.DEFAULT });

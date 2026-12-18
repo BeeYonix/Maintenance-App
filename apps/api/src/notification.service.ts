@@ -326,13 +326,14 @@ export class NotificationService {
       const preference = prefs.find((item) => item.membershipId === row.membershipId && item.siteId === notice.siteId) ?? prefs.find((item) => item.membershipId === row.membershipId && item.siteId === null);
       const preferenceJson = preference?.preferences as { pushEvents?: Record<string, boolean> } | undefined;
       if (!shouldSendPush(preference ? { ...preferenceJson, quietHoursStart: preference.quietHoursStart, quietHoursEnd: preference.quietHoursEnd, timeZone: preference.timeZone } : null, text.event, text.priority, new Date())) continue;
-      const channelId = notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred' ? isExpo ? 'TicketAlerts' : 'TicketAlertsV2' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'HIGH' ? 'Normal' : 'Low';
-      if (isExpo) messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, url: `maintenance://ticket/${notice.ticketId}` } });
+      const technicianOffer = pushTargets.some((target) => target.id === row.membershipId && target.role === 'TECHNICIAN') && (notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred');
+      const channelId = technicianOffer ? isExpo ? 'TicketAlerts' : 'TicketAlertsV2' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'LOW' ? 'Low' : 'Normal';
+      if (isExpo) messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: channelId === 'TicketAlerts' ? 'technician-offer' : 'other', url: `maintenance://ticket/${notice.ticketId}` } });
       else fcmTokens.push({ token: row.expoPushToken, channelId });
     }
     if (this.fcm) await Promise.all(fcmTokens.map(async ({ token, channelId }) => {
       try {
-        await this.fcm!.send({ token, notification: { title: text.title, body: text.body }, data: { type: 'ticket', ticketId: notice.ticketId }, android: { priority: 'high', notification: { channelId, sound: channelId === 'TicketAlertsV2' ? 'ticket_alert_notification' : 'default', visibility: 'public', priority: 'max' } } });
+        await this.fcm!.send({ token, notification: { title: text.title, body: text.body }, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: channelId === 'TicketAlertsV2' ? 'technician-offer' : 'other' }, android: { priority: 'high', notification: { channelId, sound: channelId === 'TicketAlertsV2' ? 'ticket_alert_notification' : 'default', visibility: 'public', priority: 'max' } } });
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.updateMany({ where: { expoPushToken: token }, data: { active: false } }));

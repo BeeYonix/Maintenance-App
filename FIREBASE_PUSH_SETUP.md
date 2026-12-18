@@ -23,6 +23,6 @@ For the Android build, copy `apps/mobile/google-services.json` into the build so
 
 ## Verification
 
-Use two physical phones. Raise a ticket from the supervisor phone with the technician app open, minimized, and locked. Confirm the notification arrives with sound and vibration, then tap it and accept the ticket. Repeat with the app process closed. If the phone's notification permission, lock-screen display, or channel sound is off, enable it in Android settings. Also check the API logs for FCM errors and that invalid tokens become inactive.
+Use two physical phones. Raise a ticket from the supervisor phone with the technician app open, minimized, and locked. On a locked phone, the system notification should sound and vibrate without opening a full-screen ticket. Unlock and tap the notification to open the Incoming ticket, then accept it. Repeat with the app process closed. If the phone's notification permission, lock-screen display, or channel sound is off, enable it in Android settings. Also check the API logs for FCM errors and that invalid tokens become inactive.
 
 FCM delivers notifications but does not guarantee an uninterrupted sound loop or an automatic full-screen display over the lock screen. Those require separate Android native work and are subject to operating-system restrictions.

@@ -51,7 +51,7 @@ export function roleTabsFor(role: string) {
 }
 
 export function ticketNotificationRoute(role: string, ticketId: string) {
-  const tab = role === 'SUPERVISOR' ? 'My tickets' : role === 'TECHNICIAN' ? 'Active tickets' : 'Tickets';
+  const tab = role === 'SUPERVISOR' ? 'My tickets' : role === 'TECHNICIAN' ? 'Incoming' : 'Tickets';
   return { tab, url: `maintenance://?ticketId=${encodeURIComponent(ticketId)}` };
 }
 

@@ -3,8 +3,12 @@ import { router } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 
-Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowAlert: true, shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true }) });
+Notifications.setNotificationHandler({ handleNotification: async (notification) => {
+  const handledByTechnicianScreen = AppState.currentState === 'active' && notification.request.content.data?.alertKind === 'technician-offer';
+  return { shouldShowAlert: !handledByTechnicianScreen, shouldShowBanner: !handledByTechnicianScreen, shouldShowList: true, shouldPlaySound: !handledByTechnicianScreen, shouldSetBadge: true };
+} });
 void SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {

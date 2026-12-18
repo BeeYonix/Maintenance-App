@@ -26,7 +26,7 @@ describe('roleTabsFor', () => {
 
 describe('ticket notification routing', () => {
   it('opens the ticket tab for each role and encodes ticket IDs in deep links', () => {
-    expect(ticketNotificationRoute('TECHNICIAN', 'ticket/id')).toEqual({ tab: 'Active tickets', url: 'maintenance://?ticketId=ticket%2Fid' });
+    expect(ticketNotificationRoute('TECHNICIAN', 'ticket/id')).toEqual({ tab: 'Incoming', url: 'maintenance://?ticketId=ticket%2Fid' });
     expect(ticketNotificationRoute('SUPERVISOR', 'id').tab).toBe('My tickets');
     expect(ticketNotificationRoute('OWNER', 'id').tab).toBe('Tickets');
   });

@@ -5,6 +5,38 @@ import type { EmailService } from './email.service';
 import type { NotificationsGateway } from './notifications.gateway';
 import type { TicketQueueService } from './ticket-queue.service';
 
+describe('Android ticket push', () => {
+  it('uses the buzzer channel only for technician offers and never requests a full-screen intent', async () => {
+    const send = jest.fn().mockResolvedValue('sent');
+    const tx = {
+      notificationPreference: { findMany: jest.fn().mockResolvedValue([]) },
+      deviceToken: { findMany: jest.fn().mockResolvedValue([
+        { membershipId: 'technician', expoPushToken: 'tech-token-'.padEnd(60, 'a'), platform: 'android' },
+        { membershipId: 'owner', expoPushToken: 'owner-token-'.padEnd(60, 'b'), platform: 'android' },
+      ]) },
+    };
+    const prisma = { tenant: jest.fn((_orgId: string, work: (client: typeof tx) => Promise<unknown>) => work(tx)) } as unknown as PrismaService;
+    const service = new NotificationService(prisma, {} as EmailService, {} as NotificationsGateway, {} as TicketQueueService);
+    Reflect.set(service, 'expo', { isExpoPushToken: () => false, chunkPushNotifications: () => [] });
+    Reflect.set(service, 'fcm', { send });
+
+    await Reflect.get(service, 'sendPush').call(service,
+      { organizationId: 'org', siteId: 'site', ticketId: 'ticket', event: 'created' },
+      { event: 'ticket.created', title: 'New ticket', body: 'Machine stopped', priority: 'NORMAL', pushRoles: ['TECHNICIAN', 'OWNER'] },
+      [
+        { id: 'technician', role: 'TECHNICIAN', name: null, email: 'tech@example.test', assignedSiteIds: ['site'], allSites: false },
+        { id: 'owner', role: 'OWNER', name: null, email: 'owner@example.test', assignedSiteIds: [], allSites: true },
+      ],
+    );
+
+    expect(send).toHaveBeenCalledTimes(2);
+    const messages = send.mock.calls.map(([message]) => message);
+    expect(messages.find((message) => message.token.startsWith('tech-token')).android.notification).toMatchObject({ channelId: 'TicketAlertsV2', sound: 'ticket_alert_notification', visibility: 'public' });
+    expect(messages.find((message) => message.token.startsWith('owner-token')).android.notification.channelId).toBe('Normal');
+    expect(messages.every((message) => message.android.notification.fullScreenIntent === undefined)).toBe(true);
+  });
+});
+
 describe('notification acknowledgement', () => {
   it('allows only one owner to acknowledge a shared critical alert', async () => {
     let acknowledgedAt: Date | null = null;

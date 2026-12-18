@@ -13,5 +13,5 @@ coverage
 apps/api/prisma/generated
 apps/mobile/android/
 apps/mobile/google-services.json
-apps/mobile/dist-fcm-check/
+apps/mobile/dist-*-check/
 secrets/
