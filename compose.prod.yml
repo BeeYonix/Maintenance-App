@@ -71,6 +71,7 @@ services:
       DATABASE_URL: postgresql://maintenance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/maintenance?schema=public
       REDIS_URL: redis://redis:6379
       SMTP_URL: ${SMTP_URL:-}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
       MAIL_FROM: ${MAIL_FROM:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
@@ -89,6 +90,8 @@ services:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
       PORT: 3000
+    volumes:
+      - ./secrets:/run/maintenance-secrets:ro
 
   caddy:
     build:

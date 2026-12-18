@@ -148,3 +148,10 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [ ] Fix mobile TypeScript errors in existing Reanimated animation components. Android v0.1.3 bundled and built successfully, but @maintenance/mobile typecheck currently fails in those components.
 - [ ] Replace the production placeholder SMTP host; email verification, email invitations, and critical email fallback are failing until a real sender is configured.
 - [ ] Install v0.1.3 on a physical phone and verify sign-in, ticket transfer, QR scan, sound, and the owner report against the deployed API.
+
+## Android background ticket alerts
+
+- [x] Prepare direct FCM token registration, Firebase Admin delivery, a high-importance ticket notification channel with the supplied buzzer sound, and private credential mounts. See `FIREBASE_PUSH_SETUP.md`.
+- [ ] Add the Firebase Android app config and service-account files privately, connect the VPS, then build and install a new signed APK. Do not deploy the API changes before the credential is available.
+- [ ] Test notifications, sound, vibration, and tap-to-open on physical Android phones with the app foregrounded, minimized, locked, and process closed.
+- [ ] Implement and test a native Android foreground service if the buzzer must loop continuously while the app is minimized or locked. FCM notifications alone play a finite sound.

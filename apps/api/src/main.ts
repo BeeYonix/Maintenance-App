@@ -23,6 +23,7 @@ z.object({
   REDIS_URL: z.string().url().default('redis://localhost:6379'),
   SMTP_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
   EXPO_ACCESS_TOKEN: z.string().optional(),
+  GOOGLE_APPLICATION_CREDENTIALS: z.string().optional(),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
   SUPER_ADMIN_EMAILS: z.string().optional(),

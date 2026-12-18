@@ -4,6 +4,8 @@
 **/.env
 **/.env.*
 node_modules
+secrets
+apps/mobile/google-services.json
 **/node_modules
 .pnpm-store
 **/dist

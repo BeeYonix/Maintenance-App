@@ -141,7 +141,7 @@ async function registerPush(call: <T,>(path: string, init?: RequestInit) => Prom
   if (!Device.isDevice) return 'Ticket sounds require a physical device.';
   if (Platform.OS === 'android') {
     try {
-      await Notifications.setNotificationChannelAsync('TicketAlerts', { name: 'New maintenance tickets', importance: Notifications.AndroidImportance.MAX, sound: 'default', vibrationPattern: [0, 300, 150, 300] });
+      await Notifications.setNotificationChannelAsync('TicketAlertsV2', { name: 'New maintenance tickets', importance: Notifications.AndroidImportance.MAX, sound: 'ticket_alert_notification.wav', vibrationPattern: [0, 450, 250, 450] });
       ticketAlertChannelReady = true;
       await Notifications.setNotificationChannelAsync('Critical', { name: 'Critical', importance: Notifications.AndroidImportance.MAX, sound: 'default' });
       await Notifications.setNotificationChannelAsync('Normal', { name: 'Normal', importance: Notifications.AndroidImportance.DEFAULT });
@@ -151,13 +151,13 @@ async function registerPush(call: <T,>(path: string, init?: RequestInit) => Prom
   const permission = await Notifications.requestPermissionsAsync();
   if (!permission.granted) return 'Notifications are off. Enable them in phone settings.';
   if (ticketAlertChannelReady && Platform.OS === 'android') {
-    const channel = await Notifications.getNotificationChannelAsync('TicketAlerts').catch(() => null);
+    const channel = await Notifications.getNotificationChannelAsync('TicketAlertsV2').catch(() => null);
     if (channel?.importance === Notifications.AndroidImportance.NONE) return 'Ticket sounds are muted in phone notification settings.';
   }
   try {
-    const token = await Notifications.getExpoPushTokenAsync();
-    await call('/devices/register', { method: 'POST', body: JSON.stringify({ expoPushToken: token.data, platform: Platform.OS === 'ios' ? 'ios' : 'android' }) });
-    return ticketAlertChannelReady || Platform.OS !== 'android' ? 'Registered for ticket alerts' : 'Push registered. Expo Go could not set the Android alert sound; a development build is needed.';
+    const token = Platform.OS === 'android' ? await Notifications.getDevicePushTokenAsync() : await Notifications.getExpoPushTokenAsync();
+    await call('/devices/register', { method: 'POST', body: JSON.stringify({ expoPushToken: String(token.data), platform: Platform.OS === 'ios' ? 'ios' : 'android' }) });
+    return 'Registered for ticket alerts';
   } catch {
     return ticketAlertChannelReady ? 'Foreground ticket alerts enabled. Background push is not configured.' : 'Ticket sound is unavailable. Check phone notification settings.';
   }

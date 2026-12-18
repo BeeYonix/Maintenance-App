@@ -2,6 +2,9 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { Prisma } from '@prisma/client';
 import type { Role } from '@prisma/client';
 import { z } from 'zod';
+import { readFileSync } from 'node:fs';
+import { cert, initializeApp } from 'firebase-admin/app';
+import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { PrismaService } from './prisma.service';
 import { EmailService } from './email.service';
 import { NotificationsGateway } from './notifications.gateway';
@@ -23,7 +26,7 @@ const preferenceSchema = z.object({
   quietHoursEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional(),
   timeZone: z.string().min(1).default('UTC'),
 }).strict().refine((v) => Boolean(v.quietHoursStart) === Boolean(v.quietHoursEnd), { message: 'Quiet-hours start and end must be set together' });
-const deviceSchema = z.object({ expoPushToken: z.string().min(10).max(256), platform: z.enum(['ios', 'android']) }).strict();
+const deviceSchema = z.object({ expoPushToken: z.string().min(10).max(4096), platform: z.enum(['ios', 'android']) }).strict();
 const listSchema = z.object({ siteId: z.string().uuid().optional(), cursor: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict();
 
 type Target = { id: string; role: string; name: string | null; email: string; assignedSiteIds: string[]; allSites: boolean };
@@ -43,6 +46,7 @@ type ExpoApi = {
 @Injectable()
 export class NotificationService {
   private expo!: ExpoApi;
+  private fcm: Messaging | null = null;
   constructor(
     private readonly prisma: PrismaService,
     private readonly email: EmailService,
@@ -53,6 +57,10 @@ export class NotificationService {
   async onModuleInit() {
     const { Expo } = await import('expo-server-sdk');
     this.expo = new Expo({ accessToken: process.env.EXPO_ACCESS_TOKEN }) as unknown as ExpoApi;
+    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+      const credentials = JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS, 'utf8'));
+      this.fcm = getMessaging(initializeApp({ credential: cert(credentials) }));
+    }
   }
 
   private get queue() { return this.ticketQueue.queue; }
@@ -162,7 +170,8 @@ export class NotificationService {
 
   async registerDevice(user: Principal, input: unknown) {
     const data = deviceSchema.parse(input);
-    if (!this.expo.isExpoPushToken(data.expoPushToken)) throw new BadRequestException({ code: 'INVALID_EXPO_TOKEN', message: 'A valid Expo push token is required' });
+    const nativeAndroidToken = data.platform === 'android' && data.expoPushToken.length >= 50 && !/\s/.test(data.expoPushToken);
+    if (!this.expo.isExpoPushToken(data.expoPushToken) && !nativeAndroidToken) throw new BadRequestException({ code: 'INVALID_PUSH_TOKEN', message: 'A valid device push token is required' });
     try {
       return await this.prisma.tenant(user.orgId, async (tx) => {
         const existing = await tx.deviceToken.findUnique({ where: { expoPushToken: data.expoPushToken } });
@@ -310,14 +319,26 @@ export class NotificationService {
     const prefs = await this.prisma.tenant(notice.organizationId, (tx) => tx.notificationPreference.findMany({ where: { organizationId: notice.organizationId, membershipId: { in: pushTargets.map((target) => target.id) }, OR: [{ siteId: notice.siteId }, { siteId: null }] } }));
     const rows = await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.findMany({ where: { organizationId: notice.organizationId, membershipId: { in: pushTargets.map((target) => target.id) }, active: true } }));
     const messages: ExpoPushMessage[] = [];
+    const fcmTokens: { token: string; channelId: string }[] = [];
     for (const row of rows) {
-      if (!this.expo.isExpoPushToken(row.expoPushToken)) continue;
+      const isExpo = this.expo.isExpoPushToken(row.expoPushToken);
+      if (!isExpo && row.platform !== 'android') continue;
       const preference = prefs.find((item) => item.membershipId === row.membershipId && item.siteId === notice.siteId) ?? prefs.find((item) => item.membershipId === row.membershipId && item.siteId === null);
       const preferenceJson = preference?.preferences as { pushEvents?: Record<string, boolean> } | undefined;
       if (!shouldSendPush(preference ? { ...preferenceJson, quietHoursStart: preference.quietHoursStart, quietHoursEnd: preference.quietHoursEnd, timeZone: preference.timeZone } : null, text.event, text.priority, new Date())) continue;
-      const channelId = notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred' ? 'TicketAlerts' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'HIGH' ? 'Normal' : 'Low';
-      messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, url: `maintenance://ticket/${notice.ticketId}` } });
+      const channelId = notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred' ? isExpo ? 'TicketAlerts' : 'TicketAlertsV2' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'HIGH' ? 'Normal' : 'Low';
+      if (isExpo) messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, url: `maintenance://ticket/${notice.ticketId}` } });
+      else fcmTokens.push({ token: row.expoPushToken, channelId });
     }
+    if (this.fcm) await Promise.all(fcmTokens.map(async ({ token, channelId }) => {
+      try {
+        await this.fcm!.send({ token, notification: { title: text.title, body: text.body }, data: { type: 'ticket', ticketId: notice.ticketId }, android: { priority: 'high', notification: { channelId, sound: channelId === 'TicketAlertsV2' ? 'ticket_alert_notification' : 'default', visibility: 'public', priority: 'max' } } });
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.updateMany({ where: { expoPushToken: token }, data: { active: false } }));
+        else console.warn('FCM ticket alert failed', code ?? error);
+      }
+    }));
     const receiptRefs: PushReceiptRef[] = [];
     for (const chunk of this.expo.chunkPushNotifications(messages)) {
       const tickets = await this.expo.sendPushNotificationsAsync(chunk);
