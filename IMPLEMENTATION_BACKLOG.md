@@ -152,6 +152,7 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 ## Android background ticket alerts
 
 - [x] Prepare direct FCM token registration, Firebase Admin delivery, a high-importance ticket notification channel with the supplied buzzer sound, and private credential mounts. See `FIREBASE_PUSH_SETUP.md`.
-- [ ] Add the Firebase Android app config and service-account files privately, connect the VPS, then build and install a new signed APK. Do not deploy the API changes before the credential is available.
+- [x] Add the Firebase Android app config and service-account files privately, mount the key on the VPS, authenticate the service account, and deploy the FCM-enabled API. The API starts and protected endpoints respond normally.
+- [ ] Build and install a new signed APK when the remaining mobile changes are ready. The public download remains v0.1.3 at the user's request; the partial v0.1.4 build was stopped before publishing.
 - [ ] Test notifications, sound, vibration, and tap-to-open on physical Android phones with the app foregrounded, minimized, locked, and process closed.
 - [ ] Implement and test a native Android foreground service if the buzzer must loop continuously while the app is minimized or locked. FCM notifications alone play a finite sound.
