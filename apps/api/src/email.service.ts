@@ -7,7 +7,7 @@ export class EmailService {
 
   async send(to: string, subject: string, link: string): Promise<void> {
     if (this.transport) {
-      await this.transport.sendMail({ from: process.env.MAIL_FROM ?? 'Maintenance Platform <no-reply@localhost>', to, subject, text: link });
+      await this.transport.sendMail({ from: process.env.MAIL_FROM ?? 'Breakdown Buddy <no-reply@localhost>', to, subject, text: link });
       return;
     }
     if (process.env.NODE_ENV === 'production') throw new Error('SMTP_URL is required in production');

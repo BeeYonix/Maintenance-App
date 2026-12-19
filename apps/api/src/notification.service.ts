@@ -92,6 +92,14 @@ export class NotificationService {
     }
 
     const text = this.describe(notice.event, ticket.asset.name, ticket.site.name, ticket.etaMinutes);
+    if (notice.event === 'escalated' && ticket.targetTechnicianIds.length) {
+      const selected = await this.prisma.tenant(notice.organizationId, (tx) => tx.membership.findMany({
+        where: { organizationId: notice.organizationId, id: { in: ticket.targetTechnicianIds }, role: 'TECHNICIAN' },
+        select: { user: { select: { name: true, email: true } } },
+      }));
+      const names = selected.map((member) => member.user.name || member.user.email);
+      if (names.length) text.body = `${names.join(', ')} did not accept the ticket for ${ticket.asset.name} at ${ticket.site.name} before the acceptance deadline.`;
+    }
     const targets = (await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id)).filter((target) => target.role !== 'TECHNICIAN' || !['created', 'reopened', 'transferred'].includes(notice.event) || !ticket.targetTechnicianIds.length || ticket.targetTechnicianIds.includes(target.id));
     const groupKey = this.groupKey(notice.event, notice.ticketId, notice.event === 'created' ? undefined : ticket.updatedAt.getTime());
     await this.prisma.tenant(notice.organizationId, (tx) => tx.notification.createMany({

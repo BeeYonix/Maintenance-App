@@ -15,7 +15,7 @@ describe('shared WhatsApp sender', () => {
       requests.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
       return { ok: true } as Response;
     });
-    const service = new WhatsAppService();
+    const service = new WhatsAppService({} as never);
     await service.sendInvitation('+919876543210', 'Sangam', 'TECHNICIAN', 'Factory No 1', 'https://maintenance.example.test/accept-invite?token=abc');
     await service.sendCode('+919876543210', '123456');
     expect(requests).toHaveLength(2);
@@ -25,5 +25,29 @@ describe('shared WhatsApp sender', () => {
     expect(invite.components[0]?.parameters.map((parameter) => parameter.text)).toEqual(['Sangam', 'technician', 'Factory No 1', 'https://maintenance.example.test/download', 'https://maintenance.example.test/accept-invite?token=abc']);
     const otp = requests[1]?.body.template as { components: { sub_type?: string; parameters: { text: string }[] }[] };
     expect(otp.components).toMatchObject([{ parameters: [{ text: '123456' }] }, { sub_type: 'url', parameters: [{ text: '123456' }] }]);
+  });
+
+  it('uses each organization connection when sending invitations', async () => {
+    process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY = 'a'.repeat(64);
+    process.env.WHATSAPP_INVITE_TEMPLATE = 'maintenance_team_invite';
+    process.env.WEB_ORIGIN = 'https://maintenance.example.test';
+    const connections = new Map<string, { encryptedToken: string; phoneNumberId: string }>();
+    const prisma = { tenant: async (orgId: string, work: (tx: object) => Promise<unknown>) => work({ whatsAppConnection: { findUnique: async () => connections.get(orgId) } }) };
+    const service = new WhatsAppService(prisma as never);
+    const encryptedA = (service as unknown as { encrypt: (value: string) => string }).encrypt('token-a');
+    const encryptedB = (service as unknown as { encrypt: (value: string) => string }).encrypt('token-b');
+    connections.set('org-a', { encryptedToken: encryptedA, phoneNumberId: '11111' });
+    connections.set('org-b', { encryptedToken: encryptedB, phoneNumberId: '22222' });
+    const requests: { url: string; authorization: string }[] = [];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      requests.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') ?? '' });
+      return { ok: true } as Response;
+    });
+    await service.sendInvitation('+919876543210', 'A', 'TECHNICIAN', 'Site', 'https://example.test/a', 'org-a');
+    await service.sendInvitation('+919876543211', 'B', 'SUPERVISOR', 'Site', 'https://example.test/b', 'org-b');
+    expect(requests).toEqual([
+      { url: expect.stringContaining('/11111/messages') as string, authorization: 'Bearer token-a' },
+      { url: expect.stringContaining('/22222/messages') as string, authorization: 'Bearer token-b' },
+    ]);
   });
 });

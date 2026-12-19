@@ -7,7 +7,7 @@ export type DashboardSummary = { running: number; broken: number; underMaintenan
 export type SiteSummary = { id: string; name: string; code: string; running: number; broken: number; underMaintenance: number; openTickets: number };
 export type DashboardMachine = {
   id: string; name: string; description: string | null; status: 'RUNNING' | 'BROKEN' | 'UNDER_MAINTENANCE'; site: { id: string; name: string; code: string };
-  activeTicket: null | { id: string; ticketNo: string; description: string; status: string; brokenSince: string; isEscalated: boolean; etaAt: string | null; diagnosis: string | null; raisedBy: { user: { name: string | null; email: string; phone: string | null } }; assignedTo: { user: { name: string | null; email: string; phone: string | null } } | null; attachments: { id: string; url: string }[]; events: { type: string; createdAt: string; details: unknown }[]; comments: { body: string; createdAt: string; author: { user: { name: string | null; email: string } } }[] };
+  activeTicket: null | { id: string; ticketNo: string; description: string; status: string; brokenSince: string; isEscalated: boolean; etaAt: string | null; diagnosis: string | null; targetTechnicians?: { id: string; name: string }[]; raisedBy: { user: { name: string | null; email: string; phone: string | null } }; assignedTo: { user: { name: string | null; email: string; phone: string | null } } | null; attachments: { id: string; url: string }[]; events: { type: string; createdAt: string; details: unknown }[]; comments: { body: string; createdAt: string; author: { user: { name: string | null; email: string } } }[] };
 };
 
 export type PlatformSocket = Socket<Record<string, (...args: never[]) => void>, Record<string, (...args: never[]) => void>>;
@@ -27,7 +27,8 @@ export function dashboardPath(path: string, siteId?: string, status?: string) {
 export async function apiRequest<T>(path: string, init: RequestInit = {}, baseUrl = ''): Promise<T> {
   const headers = new Headers(init.headers);
   if (!(typeof FormData !== 'undefined' && init.body instanceof FormData) && !headers.has('content-type')) headers.set('content-type', 'application/json');
-  const response = await fetch(`${baseUrl}${path}`, {
+  const normalizedUrl = `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
+  const response = await fetch(normalizedUrl, {
     ...init,
     headers,
   });

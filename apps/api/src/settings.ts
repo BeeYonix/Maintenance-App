@@ -1,12 +1,37 @@
 import { Body, Controller, Get, Param, Patch, UseGuards, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { siteWorkflowSettingsSchema, workflowSettingsSchema, resolveWorkflowSettings, type SiteWorkflowOverrides, type WorkflowSettings } from '@maintenance/shared';
 import { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { AccessGuard, CurrentUser, SiteAccessGuard } from './guards';
 import type { Principal } from './guards';
 import { PrismaService } from './prisma.service';
 
 function canManage(user: Principal) {
   if (!['OWNER', 'ADMIN'].includes(user.role)) throw new ForbiddenException();
+}
+
+const defaultLikelyCauses = ['Electrical', 'Mechanical', 'Hydraulic', 'Software', 'Other'];
+const likelyCausesSchema = z.object({ causes: z.array(z.string().trim().min(2).max(40)).min(1).max(30).refine((causes) => new Set(causes.map((cause) => cause.toLocaleLowerCase())).size === causes.length, 'Cause names must be unique') }).strict();
+
+@Controller('organization/likely-causes')
+@UseGuards(AccessGuard)
+export class LikelyCausesController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Get()
+  async get(@CurrentUser() user: Principal) {
+    const settings = await this.prisma.tenant(user.orgId, (tx) => tx.organizationSettings.findUnique({ where: { organizationId: user.orgId }, select: { likelyCauses: true } }));
+    const parsed = z.array(z.string()).safeParse(settings?.likelyCauses);
+    return { causes: parsed.success && parsed.data.length ? parsed.data : defaultLikelyCauses };
+  }
+
+  @Patch()
+  async update(@CurrentUser() user: Principal, @Body() input: unknown) {
+    if (user.role !== 'OWNER') throw new ForbiddenException();
+    const { causes } = likelyCausesSchema.parse(input);
+    await this.prisma.tenant(user.orgId, (tx) => tx.organizationSettings.upsert({ where: { organizationId: user.orgId }, create: { organizationId: user.orgId, likelyCauses: causes }, update: { likelyCauses: causes } }));
+    return { causes };
+  }
 }
 
 @Controller('organization/settings')

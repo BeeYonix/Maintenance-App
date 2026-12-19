@@ -62,6 +62,7 @@ model Organization {
   memberships Membership[]
   sites Site[]
   settings OrganizationSettings?
+  whatsappConnection WhatsAppConnection?
   invitations Invitation[]
   assetCategories AssetCategory[]
   notificationPreferences NotificationPreference[]
@@ -72,6 +73,17 @@ model Organization {
   auditLogs AuditLog[]
   subscription Subscription?
   @@map("organizations")
+}
+
+model WhatsAppConnection {
+  organizationId String @id @map("organization_id") @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  businessAccountId String @map("business_account_id")
+  phoneNumberId String @map("phone_number_id")
+  displayPhoneNumber String @map("display_phone_number")
+  encryptedToken String @map("encrypted_token")
+  connectedAt DateTime @default(now()) @map("connected_at")
+  @@map("whatsapp_connections")
 }
 
 model Plan {
@@ -219,6 +231,7 @@ model OrganizationSettings {
   ownerApprovalRequired Boolean @default(true) @map("owner_approval_required")
   ownerApprovalThreshold Int @default(1) @map("owner_approval_threshold")
   customLabels Json @default("{}") @map("custom_labels")
+  likelyCauses Json @default("[\"Electrical\",\"Mechanical\",\"Hydraulic\",\"Software\",\"Other\"]") @map("likely_causes")
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   @@map("organization_settings")
 }

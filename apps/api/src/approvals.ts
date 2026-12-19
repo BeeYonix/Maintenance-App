@@ -127,7 +127,7 @@ export class ApprovalsService {
       return { status: 'EXECUTED', ...(invite ? { invite } : {}) };
     });
     if (result.status === 'EXPIRED') throw new GoneException({ code: 'APPROVAL_EXPIRED', message: 'This request expired' });
-    if (result.invite) await this.email.send(result.invite.email, 'You are invited to Maintenance Platform', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${result.invite.token}`);
+    if (result.invite) await this.email.send(result.invite.email, 'You are invited to Breakdown Buddy', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${result.invite.token}`);
     return { status: result.status };
   }
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { API_URL } from '../src/config/api';
 import { AccessibilityInfo, ActivityIndicator, Image, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { cancelAnimation, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
@@ -12,7 +13,7 @@ export type IncomingAlertTicket = {
 const priorityColors: Record<string, [string, string]> = {
   LOW: ['#38BDF8', '#082F49'], MEDIUM: ['#9CA3AF', '#111827'], HIGH: ['#FBBF24', '#111827'], CRITICAL: ['#F87171', '#450A0A'],
 };
-const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000/api';
+
 
 export function TechnicianTicketPopup({ ticket, token, serverNow, busy, closing = false, error, onAccept, onDetails, onDismiss }: {
   ticket: IncomingAlertTicket | null; token: string; serverNow: number; busy: boolean; closing?: boolean; error: string;

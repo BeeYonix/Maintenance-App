@@ -157,3 +157,31 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [x] Configure the technician offer channel for lock-screen visibility, buzzer sound, and vibration; keep normal owner alerts on their own channel; route notification taps to the technician's Incoming ticket. No full-screen intent is requested.
 - [ ] Test notifications, sound, vibration, and tap-to-open on physical Android phones with the app foregrounded, minimized, locked, and process closed after the next APK is built.
 - [ ] Implement and test a native Android foreground service if the buzzer must loop continuously while the app is minimized or locked. FCM notifications alone play a finite sound.
+- [x] Prepare organization-specific WhatsApp sender connection: owner-only web setup screen, Meta Embedded Signup callback, encrypted per-organization token storage, sender routing for invitations and OTP, template status, and test-message endpoint. Local migration applied; API/web builds and sender-routing tests pass (2026-12-19).
+- [x] Build local Breakdown Buddy Android v0.1.5 (version code 6) as a universal APK; verify APK signature, package metadata, and hosted API URL. The APK is at `apps/mobile/android/app/build/outputs/apk/release/app-release.apk` and is not yet published to `/downloads/maintenance-latest.apk`.
+- [ ] In Meta tomorrow: confirm the client's existing WhatsApp Business number is eligible for the chosen Platform onboarding route; configure the Meta app ID, app secret, Embedded Signup config, encryption key, and approved invitation/authentication/test templates on the server; then connect the number in Organization → WhatsApp and verify delivery on real phones.
+- [ ] Deploy the WhatsApp API/web migration and publish the v0.1.5 APK to the hosted download URL after integration checks. The current local APK uses the hosted API and does not embed the sender number or Meta credentials.
+
+## Owner-managed staff accounts and diagnosis choices (2026-12-19)
+
+- [x] Replace supervisor, technician, and unit-head invitation controls in the owner web and mobile Users screens with direct email/password account creation. Owners choose a unit and role; unit heads can only create supervisors and technicians in their own unit. Passwords are hashed and the new account can sign in without an email or WhatsApp invitation.
+- [x] Add owner-managed diagnosis likely causes under web Settings and load those choices in the technician Diagnosis and ETA screen. Local database migration, API/web builds, mobile TypeScript, and focused API tests pass.
+- [ ] Deploy the API migration and updated web app to the VPS before using these features with the hosted mobile app. WhatsApp setup is no longer required for staff onboarding; its older code remains unused by this new flow.
+- [ ] Bundle and publish a new Android APK after the owner reviews the changes and asks for bundling. The current APK does not include the updated mobile screens.
+- [x] Diagnose Expo Go sign-in for a manually created technician: the local account exists and is verified, the local API is reachable at the current Wi-Fi address, and email input now trims stray spaces. Add owner/unit-head Reset password with confirmation and session revocation for password mismatches; API/web/mobile builds and five focused tests pass. Restart Expo to load the updated local API URL.
+
+## Monthly downtime in By unit (2026-12-19)
+
+- [x] Replace lifetime downtime in the owner web By unit table with this month and the two preceding calendar months, labeled by month name. Expanded machine rows use the same monthly periods. Active repairs accrue until now, resolved repairs stop at technician resolution, and a repair crossing the 1st is split between months. The month boundary uses Asia/Kolkata time. API/web builds and three focused month-boundary tests pass locally.
+- [ ] Deploy the API and web updates after review; the hosted dashboard still uses its current release.
+- [x] Restore a live downtime column in the owner Tickets table. It runs from the original breakdown time and freezes at technician resolution, alongside the per-machine total and average. The web build passes locally.
+- [x] Restyle the existing owner Tickets table with blue open rows and green resolved/closed rows based on the supplied reference. All original columns remain, including status, technician, raised time, live downtime, per-machine total and average, supervisor and technician descriptions, and ETA extension reasons. Filters, pagination, and Excel export remain available. Web build passes locally.
+- [x] Replace the dashboard status pie's scale-in effect with a clockwise ring draw: running green, broken red, then maintenance orange fill their actual proportions in sequence. The effect replays when counts change and respects reduced-motion preferences. Web build passes locally.
+- [x] Change owner Tickets From/To controls to date-only selection with an inclusive To date. Add a custom minimum/maximum repair-duration filter in minutes or hours beside Only escalated. Completed repairs are matched from breakdown to technician resolution in both paginated tickets and the Excel report; active tickets are excluded when this filter is set.
+
+## Breakdown Buddy v0.1.6 release (2026-12-19)
+
+- [x] Build and publish Android v0.1.6 (version code 7) with the existing release signing key. The public `/downloads/maintenance-latest.apk` link points to the new version; package metadata, certificate match, SHA-256, and public HTTP 200 were checked.
+- [x] Back up hosted PostgreSQL, apply the WhatsApp connection and likely-cause migrations, and deploy the current API and web dashboard. Public dashboard and download pages return 200; protected API endpoints reject unauthenticated requests. The release source is staged at `/opt/maintenance-platform-v016` on the VPS.
+- [ ] Verify the new APK on a physical Android phone with owner, supervisor, and technician accounts, including ticket creation, repair-duration reports, QR scanning, and push alerts.
+- [ ] Replace the production placeholder SMTP host (`mail.example.com`) if critical email fallback is needed; the background worker currently logs DNS errors for that destination.

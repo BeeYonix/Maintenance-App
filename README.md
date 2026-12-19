@@ -1,4 +1,4 @@
-# Maintenance Platform
+# Breakdown Buddy
 
 Phases 1–7 of a multi-tenant maintenance workflow platform. The workspace uses pnpm, NestJS, Prisma/PostgreSQL, Redis, Expo and Vite.
 

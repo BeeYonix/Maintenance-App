@@ -19,7 +19,7 @@ export class PhoneCodesService {
     return createHmac('sha256', pepper).update(`${phone}:${purpose}:${code}`).digest('hex');
   }
 
-  async issue(phoneInput: string, purpose: 'LOGIN' | 'INVITE', invitationId?: string) {
+  async issue(phoneInput: string, purpose: 'LOGIN' | 'INVITE', invitationId?: string, orgId?: string) {
     const phone = normalizePhone(phoneInput);
     const now = new Date();
     const recent = await this.prisma.phoneCode.findFirst({ where: { phone, purpose, createdAt: { gt: new Date(now.getTime() - 60000) } }, orderBy: { createdAt: 'desc' } });
@@ -28,7 +28,7 @@ export class PhoneCodesService {
     if (count >= 5) throw new HttpException('Too many codes requested. Try again later', HttpStatus.TOO_MANY_REQUESTS);
     const code = String(randomInt(0, 1000000)).padStart(6, '0');
     const row = await this.prisma.phoneCode.create({ data: { phone, purpose, invitationId, codeHash: this.hash(phone, purpose, code), expiresAt: new Date(now.getTime() + 5 * 60000) } });
-    try { await this.whatsapp.sendCode(phone, code); }
+    try { await this.whatsapp.sendCode(phone, code, orgId); }
     catch (error) { await this.prisma.phoneCode.delete({ where: { id: row.id } }); throw error; }
     return { accepted: true, expiresInSeconds: 300 };
   }

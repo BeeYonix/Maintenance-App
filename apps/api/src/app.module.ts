@@ -7,7 +7,7 @@ import { EmailService } from './email.service';
 import { AccessGuard, RolesGuard, OwnerGuard, SiteAccessGuard } from './guards';
 import { OwnersService } from './owners.service';
 import { AssetsController, AssetCategoriesController, AssetsService } from './assets';
-import { OrganizationSettingsController, SiteSettingsController } from './settings';
+import { LikelyCausesController, OrganizationSettingsController, SiteSettingsController } from './settings';
 import { PlanLimitsGuard } from './plan-limits';
 import { UsersController } from './users';
 import { TicketsController, TicketsService } from './tickets';
@@ -22,11 +22,12 @@ import { ApprovalsController, ApprovalsService, BillingController } from './appr
 import { SuperAdminController, SuperAdminGuard } from './admin';
 import { OrganizationBrandingController, OrganizationBrandingService } from './organization-branding';
 import { WhatsAppService } from './whatsapp.service';
+import { WhatsAppController } from './whatsapp.controller';
 import { PhoneCodesService } from './phone-codes';
 
 @Module({
   imports: [JwtModule.register({})],
-  controllers: [AuthController, SitesController, InvitationsController, UsersController, AssetsController, AssetCategoriesController, OrganizationSettingsController, OrganizationBrandingController, SiteSettingsController, TicketsController, NotificationsController, NotificationPreferencesController, DeviceTokensController, DashboardController, ApprovalsController, BillingController, SuperAdminController],
+  controllers: [AuthController, SitesController, InvitationsController, UsersController, AssetsController, AssetCategoriesController, OrganizationSettingsController, LikelyCausesController, OrganizationBrandingController, WhatsAppController, SiteSettingsController, TicketsController, NotificationsController, NotificationPreferencesController, DeviceTokensController, DashboardController, ApprovalsController, BillingController, SuperAdminController],
   providers: [PrismaService, AuthService, SitesService, OwnersService, AssetsService, TicketsService, EmailService, WhatsAppService, PhoneCodesService, NotificationService, NotificationsGateway, TicketQueueService, TicketTimersProcessor, DashboardService, ApprovalsService, OrganizationBrandingService, SuperAdminGuard, S3StorageService, { provide: StorageService, useExisting: S3StorageService }, AccessGuard, RolesGuard, OwnerGuard, SiteAccessGuard, PlanLimitsGuard],
 })
 export class AppModule {}

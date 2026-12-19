@@ -12,6 +12,24 @@ const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api';
 type OrganizationOption = { membershipId: string; organizationId: string; organizationName: string; role: string };
 type LoginResponse = { selectionToken: string; organizations: OrganizationOption[] };
 type SelectionResponse = { accessToken: string; refreshToken: string };
+const SESSION_KEY = 'breakdown-buddy.web-session';
+
+function savedSession(): SelectionResponse | null {
+  try {
+    const value = window.localStorage.getItem(SESSION_KEY);
+    if (!value) return null;
+    const parsed: unknown = JSON.parse(value);
+    if (parsed && typeof parsed === 'object' && 'accessToken' in parsed && 'refreshToken' in parsed && typeof parsed.accessToken === 'string' && typeof parsed.refreshToken === 'string') return parsed as SelectionResponse;
+  } catch { /* Storage can be unavailable in private browsing. */ }
+  return null;
+}
+
+function saveSession(value: SelectionResponse | null) {
+  try {
+    if (value) window.localStorage.setItem(SESSION_KEY, JSON.stringify(value));
+    else window.localStorage.removeItem(SESSION_KEY);
+  } catch { /* Login still works for the current page if storage is unavailable. */ }
+}
 
 function App() {
   const [mode, setMode] = React.useState<'login' | 'signup' | 'accept' | 'forgot' | 'reset'>(() => {
@@ -22,10 +40,49 @@ function App() {
   const signup = mode === 'signup';
   const [login, setLogin] = React.useState<LoginResponse | null>(null);
   const [session, setSession] = React.useState<SelectionResponse | null>(null);
+  const [sessionReady, setSessionReady] = React.useState(false);
   const [sessionRole, setSessionRole] = React.useState<'OWNER' | 'SITE_MANAGER'>('OWNER');
   const [notice, setNotice] = React.useState('');
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    const stored = savedSession();
+    if (!stored) { setSessionReady(true); return; }
+    let active = true;
+    void apiRequest<SelectionResponse>('/auth/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: stored.refreshToken }) }, API_URL)
+      .then(async (refreshed) => {
+        if (active) saveSession(refreshed);
+        const identity = await apiRequest<{ role: string }>('/auth/me', { headers: { authorization: `Bearer ${refreshed.accessToken}` } }, API_URL);
+        if (!['OWNER', 'SITE_MANAGER'].includes(identity.role)) { if (active) saveSession(null); throw new Error('Dashboard access is no longer available.'); }
+        if (active) { setSessionRole(identity.role as 'OWNER' | 'SITE_MANAGER'); setSession(refreshed); }
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        if (cause && typeof cause === 'object' && 'status' in cause && [401, 403].includes(Number(cause.status))) saveSession(null);
+        else setError('Could not restore your session. Check your connection and reload.');
+      })
+      .finally(() => { if (active) setSessionReady(true); });
+    return () => { active = false; };
+  }, []);
+
+  React.useEffect(() => {
+    if (!session) return;
+    let refreshing = false;
+    let active = true;
+    const refresh = async () => {
+      if (refreshing || !active) return;
+      refreshing = true;
+      try {
+        const next = await apiRequest<SelectionResponse>('/auth/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: session.refreshToken }) }, API_URL);
+        if (active) { saveSession(next); setSession(next); }
+      } catch (cause) {
+        if (active && cause && typeof cause === 'object' && 'status' in cause && [401, 403].includes(Number(cause.status))) { saveSession(null); setSession(null); }
+      } finally { refreshing = false; }
+    };
+    const timer = window.setInterval(() => { void refresh(); }, 10 * 60 * 1000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [session]);
 
 
   React.useEffect(() => {
@@ -76,13 +133,15 @@ function App() {
       const identity = await apiRequest<{ role: string }>('/auth/me', { headers: { authorization: `Bearer ${selected.accessToken}` } }, API_URL);
       if (!['OWNER', 'SITE_MANAGER'].includes(identity.role)) throw new Error('The web dashboard is for owners and factory heads.');
       setSessionRole(identity.role as 'OWNER' | 'SITE_MANAGER');
+      saveSession(selected);
       setSession(selected);
       setLogin(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not select organization'); }
     finally { setBusy(false); }
   }
 
-  if (session) return <Management session={session} role={sessionRole} onSignOut={() => setSession(null)} />;
+  if (!sessionReady) return <div className="auth-page" role="status" aria-live="polite" style={{ display: 'grid', placeItems: 'center' }}>Restoring your dashboard…</div>;
+  if (session) return <Management session={session} role={sessionRole} onSignOut={() => { saveSession(null); setSession(null); }} />;
 
   return <AuthLayout><section className={`auth-card${signup ? ' auth-card--signup' : ''}`}>
     <h2>{login ? 'Choose an organization' : signup ? 'Create your organization' : mode === 'accept' ? 'Accept your invitation' : mode === 'forgot' ? 'Reset your password' : mode === 'reset' ? 'Choose a new password' : 'Dashboard sign in'}</h2>

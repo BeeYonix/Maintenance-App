@@ -4,6 +4,7 @@ import { AccessGuard, CurrentUser } from './guards';
 import type { Principal } from './guards';
 import { PrismaService } from './prisma.service';
 import { StorageService } from './storage.service';
+import { downtimeMinutesInMonth, downtimeMonths } from './monthly-downtime';
 
 const querySchema = z.object({ siteId: z.string().uuid().optional(), status: z.enum(['RUNNING', 'BROKEN', 'UNDER_MAINTENANCE']).optional() }).strict();
 
@@ -46,6 +47,28 @@ export class DashboardService {
     });
   }
 
+  async downtimeByMonth(user: Principal) {
+    if (!['OWNER', 'ADMIN', 'SITE_MANAGER'].includes(user.role)) throw new ForbiddenException();
+    const now = new Date();
+    const months = downtimeMonths(now);
+    const siteIds = this.scope(user);
+    const tickets = await this.prisma.tenant(user.orgId, (tx) => tx.ticket.findMany({
+      where: { organizationId: user.orgId, ...(siteIds ? { siteId: { in: siteIds } } : {}), brokenSince: { lt: months[0]!.end }, OR: [{ resolvedAt: { gt: months[2]!.start } }, { resolvedAt: null }] },
+      select: { siteId: true, assetId: true, brokenSince: true, resolvedAt: true },
+    }));
+    return { months: months.map((month) => {
+      const byUnit: Record<string, number> = {};
+      const byMachine: Record<string, number> = {};
+      for (const ticket of tickets) {
+        const minutes = downtimeMinutesInMonth(ticket.brokenSince, ticket.resolvedAt, month, now);
+        if (!minutes) continue;
+        byUnit[ticket.siteId] = (byUnit[ticket.siteId] ?? 0) + minutes;
+        byMachine[ticket.assetId] = (byMachine[ticket.assetId] ?? 0) + minutes;
+      }
+      return { key: month.key, label: month.label, byUnit, byMachine };
+    }), serverTime: now.toISOString() };
+  }
+
   async machines(user: Principal, input: unknown) {
     const query = querySchema.parse(input);
     const siteIds = this.scope(user, query.siteId);
@@ -57,8 +80,11 @@ export class DashboardService {
         events: { orderBy: { createdAt: 'desc' }, take: 20 }, comments: { orderBy: { createdAt: 'desc' }, take: 20, include: { author: { select: { user: { select: { name: true, email: true } } } } } },
       } } },
     }));
+    const targetIds = [...new Set(machines.flatMap((asset) => asset.tickets[0]?.targetTechnicianIds ?? []))];
+    const targetMembers = targetIds.length ? await this.prisma.tenant(user.orgId, (tx) => tx.membership.findMany({ where: { organizationId: user.orgId, id: { in: targetIds }, role: 'TECHNICIAN' }, select: { id: true, user: { select: { name: true, email: true } } } })) : [];
+    const targetById = new Map(targetMembers.map((member) => [member.id, { id: member.id, name: member.user.name || member.user.email }]));
     const rows = await Promise.all(machines.map(async (asset) => ({ ...asset, activeTicket: asset.tickets[0] ? {
-      ...asset.tickets[0], attachments: await Promise.all(asset.tickets[0].attachments.map(async (attachment) => ({ ...attachment, url: await this.storage.readUrl(attachment.storageKey) }))),
+      ...asset.tickets[0], targetTechnicians: asset.tickets[0].targetTechnicianIds.map((id) => targetById.get(id)).filter((member) => member != null), attachments: await Promise.all(asset.tickets[0].attachments.map(async (attachment) => ({ ...attachment, url: await this.storage.readUrl(attachment.storageKey) }))),
     } : null })));
     return { items: rows, serverTime: new Date().toISOString() };
   }
@@ -70,5 +96,6 @@ export class DashboardController {
   constructor(private readonly dashboard: DashboardService) {}
   @Get('summary') summary(@CurrentUser() user: Principal, @Query() query: unknown) { return this.dashboard.summary(user, query); }
   @Get('by-site') bySite(@CurrentUser() user: Principal) { return this.dashboard.bySite(user); }
+  @Get('downtime-months') downtimeByMonth(@CurrentUser() user: Principal) { return this.dashboard.downtimeByMonth(user); }
   @Get('machines') machines(@CurrentUser() user: Principal, @Query() query: unknown) { return this.dashboard.machines(user, query); }
 }

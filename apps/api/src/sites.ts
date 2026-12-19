@@ -80,8 +80,8 @@ export class SitesService {
       return { row, token, organization, site };
     });
     try {
-      if (phone) await this.whatsapp.sendInvitation(phone, invitation.organization.name, data.role, invitation.site?.name ?? 'All factories', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${invitation.token}`);
-      else await this.email.send(data.email!, 'You are invited to Maintenance Platform', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${invitation.token}`);
+      if (phone) await this.whatsapp.sendInvitation(phone, invitation.organization.name, data.role, invitation.site?.name ?? 'All factories', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${invitation.token}`, user.orgId);
+      else await this.email.send(data.email!, 'You are invited to Breakdown Buddy', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${invitation.token}`);
     } catch (error) {
       await this.prisma.tenant(user.orgId, (tx) => tx.invitation.delete({ where: { id: invitation.row.id } }));
       throw error;
@@ -154,7 +154,7 @@ export class SitesService {
 
   async requestPhoneInvitationCode(token: string) {
     const invitation = await this.phoneInvitation(token);
-    return this.codes.issue(invitation.phone!, 'INVITE', invitation.id);
+    return this.codes.issue(invitation.phone!, 'INVITE', invitation.id, invitation.organizationId);
   }
 
   async verifyPhoneInvitationCode(input: unknown) {

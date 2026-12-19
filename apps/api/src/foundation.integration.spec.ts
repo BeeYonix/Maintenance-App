@@ -200,8 +200,8 @@ suite('Phase 1 foundation integration', () => {
     expect(created.status).toBe('RAISED');
     await service.accept(technician as never, created.id);
     await service.diagnose(technician as never, created.id, { diagnosis: 'Seal has failed', etaMinutes: 30 });
-    await service.reviseEta(technician as never, created.id, { etaMinutes: 45 });
-    const resolved = await service.resolve(technician as never, created.id);
+    await service.reviseEta(technician as never, created.id, { etaMinutes: 45, reason: 'Replacement part arrived later than expected' });
+    const resolved = await service.resolve(technician as never, created.id, { resolution: 'Replaced faulty component and tested operation' });
     expect(resolved.resolvedAt).toBeTruthy();
     const closed = await service.close(supervisor as never, created.id);
     expect(closed.status).toBe('CLOSED');
@@ -220,7 +220,7 @@ suite('Phase 1 foundation integration', () => {
     await prisma.tenant(org.id, (tx) => tx.ticket.update({ where: { id: ticket.id }, data: { brokenSince } }));
     await service.accept(technician as never, ticket.id);
     await service.diagnose(technician as never, ticket.id, { diagnosis: 'Pump motor failed', etaMinutes: 30 });
-    const resolved = await service.resolve(technician as never, ticket.id);
+    const resolved = await service.resolve(technician as never, ticket.id, { resolution: 'Replaced faulty component and tested operation' });
     const closed = await service.close(supervisor as never, ticket.id);
     await prisma.tenant(org.id, (tx) => tx.ticket.update({ where: { id: ticket.id }, data: { closedAt: new Date(Date.now() + 60 * 60_000) } }));
     const ownerUser = await prisma.user.create({ data: { email: `owner-${randomUUID()}@example.test`, passwordHash: 'unused' } });
@@ -230,7 +230,7 @@ suite('Phase 1 foundation integration', () => {
     await prisma.tenant(org.id, (tx) => tx.ticket.update({ where: { id: second.id }, data: { brokenSince: secondBrokenSince } }));
     await service.accept(technician as never, second.id);
     await service.diagnose(technician as never, second.id, { diagnosis: 'Motor contactor failed', etaMinutes: 30 });
-    const secondResolved = await service.resolve(technician as never, second.id);
+    const secondResolved = await service.resolve(technician as never, second.id, { resolution: 'Replaced faulty component and tested operation' });
     const report = await service.report({ orgId: org.id, membershipId: owner.id, role: 'OWNER', allSites: true, siteIds: [] } as never);
     expect(resolved.resolvedAt).toEqual(closed.resolvedAt);
     const firstDuration = (resolved.resolvedAt!.getTime() - brokenSince.getTime()) / 60000;

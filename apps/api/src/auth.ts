@@ -76,9 +76,9 @@ export class AuthService {
     const phone = normalizePhone(raw);
     const user = await this.prisma.user.findFirst({ where: { phone, phoneVerifiedAt: { not: null } } });
     if (!user) return { accepted: true, expiresInSeconds: 300 };
-    const membership = await this.prisma.asUser(user.id, (tx) => tx.membership.findFirst({ where: { userId: user.id, active: true, organization: { active: true } }, select: { id: true } }));
+    const membership = await this.prisma.asUser(user.id, (tx) => tx.membership.findFirst({ where: { userId: user.id, active: true, organization: { active: true } }, select: { id: true, organizationId: true } }));
     if (!membership) return { accepted: true, expiresInSeconds: 300 };
-    return this.codes.issue(phone, 'LOGIN');
+    return this.codes.issue(phone, 'LOGIN', undefined, membership.organizationId);
   }
 
   async verifyPhoneCode(input: unknown) {

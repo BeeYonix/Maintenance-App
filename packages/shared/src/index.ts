@@ -7,7 +7,7 @@ export const registerOrganizationSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(12).max(128),
 }).strict();
-export const loginSchema = z.object({ email: z.string().email(), password: z.string().min(1) }).strict();
+export const loginSchema = z.object({ email: z.string().trim().email(), password: z.string().min(1) }).strict();
 export const siteSchema = z.object({ name: z.string().trim().min(2).max(120), code: z.string().trim().min(2).max(16).regex(/^[A-Za-z0-9-]+$/) }).strict();
 export const assetCategorySchema = z.object({ name: z.string().trim().min(2).max(120), code: z.string().trim().min(1).max(24).regex(/^[A-Za-z0-9-]+$/) }).strict();
 export const createAssetSchema = z.object({ siteCode: z.string().trim().min(2).max(16), name: z.string().trim().min(1).max(120), description: z.string().trim().max(2000).optional(), categoryId: z.string().uuid().optional() }).strict();
@@ -29,10 +29,16 @@ export const siteWorkflowSettingsSchema = z.object({
 export const prioritySchema = z.enum(['LOW', 'NORMAL', 'HIGH', 'CRITICAL']);
 export const createTicketSchema = z.object({ assetId: z.string().uuid(), description: z.string().trim().min(5).max(5000), priority: prioritySchema.default('NORMAL'), technicianIds: z.preprocess((value) => { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }, z.array(z.string().uuid()).max(50).default([])) }).strict();
 export const diagnosisSchema = z.object({ diagnosis: z.string().trim().min(3).max(5000), etaMinutes: z.number().int().min(1).max(10080) }).strict();
-export const etaSchema = z.object({ etaMinutes: z.number().int().min(1).max(10080) }).strict();
+export const etaSchema = z.object({ etaMinutes: z.number().int().min(1).max(10080), reason: z.string().trim().min(5).max(2000) }).strict();
+export const resolveTicketSchema = z.object({ resolution: z.string().trim().min(5).max(5000) }).strict();
 export const commentSchema = z.object({ body: z.string().trim().min(1).max(4000) }).strict();
 export const ticketListQuerySchema = z.object({
   siteCode: z.string().trim().min(2).max(16).optional(),
+  assetId: z.string().uuid().optional(),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
+  minRepairMinutes: z.coerce.number().min(0).max(1_000_000).optional(),
+  maxRepairMinutes: z.coerce.number().min(0).max(1_000_000).optional(),
   status: z.enum(['RAISED', 'ACCEPTED', 'REPAIR_IN_PROGRESS', 'RESOLVED_BY_TECH', 'CLOSED']).optional(),
   cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),

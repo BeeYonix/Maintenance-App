@@ -75,7 +75,7 @@ export class SuperAdminController {
       await tx.auditLog.create({ data: { organizationId, action: 'super_admin.owner_bootstrap_invited', entityType: 'invitation', entityId: invite.id, details: { email: targetEmail } } });
       return { token, invite };
     });
-    await this.email.send(targetEmail, 'You are invited to Maintenance Platform', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${result.token}`);
+    await this.email.send(targetEmail, 'You are invited to Breakdown Buddy', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/accept-invite?token=${result.token}`);
     return { invitationId: result.invite.id, expiresAt: result.invite.expiresAt };
   }
 }
