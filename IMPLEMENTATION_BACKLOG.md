@@ -185,3 +185,9 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [x] Back up hosted PostgreSQL, apply the WhatsApp connection and likely-cause migrations, and deploy the current API and web dashboard. Public dashboard and download pages return 200; protected API endpoints reject unauthenticated requests. The release source is staged at `/opt/maintenance-platform-v016` on the VPS.
 - [ ] Verify the new APK on a physical Android phone with owner, supervisor, and technician accounts, including ticket creation, repair-duration reports, QR scanning, and push alerts.
 - [ ] Replace the production placeholder SMTP host (`mail.example.com`) if critical email fallback is needed; the background worker currently logs DNS errors for that destination.
+
+## Owner organization signup recovery (2026-12-21)
+
+- [x] Diagnose signup failure: the VPS mail configuration points to `mail.example.com`; the old flow created an owner and organization before mail delivery failed, then returned a generic 500 error.
+- [x] Add an explicit `OWNER_SIGNUP_SKIP_EMAIL_VERIFICATION` setting for the owner's requested temporary direct signup. New owners can sign in immediately; a retry with the same organization name, email, and password recovers an unverified owner created by the failed flow. Registration and verification delivery now share a database transaction, so mail failures do not leave partial accounts. Focused database tests pass locally.
+- [ ] When a working sender is configured, disable `OWNER_SIGNUP_SKIP_EMAIL_VERIFICATION` and verify the full email flow. While this temporary setting is enabled, new owner email addresses are not verified.

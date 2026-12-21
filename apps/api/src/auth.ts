@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Injectable, Post, UnauthorizedException, BadRequestException, Get, UseGuards, ServiceUnavailableException } from '@nestjs/common';
+import { Body, Controller, HttpCode, Injectable, Post, UnauthorizedException, BadRequestException, Get, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
@@ -38,16 +38,29 @@ export class AuthService {
   }
 
   async register(input: unknown) {
-    if (process.env.NODE_ENV === 'production' && !process.env.SMTP_URL) throw new ServiceUnavailableException('Owner email signup is unavailable until mail delivery is configured');
     const data = registerOrganizationSchema.parse(input);
+    const skipEmailVerification = process.env.OWNER_SIGNUP_SKIP_EMAIL_VERIFICATION === 'true';
+    if (!skipEmailVerification) await this.email.ensureAvailable();
     const email = data.email.toLowerCase();
-    if (await this.prisma.user.findUnique({ where: { email } })) throw new BadRequestException({ code: 'EMAIL_IN_USE', message: 'Email is already registered' });
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      // Recover a signup that created an owner before its verification email failed.
+      if (skipEmailVerification && !existing.emailVerifiedAt && await bcrypt.compare(data.password, existing.passwordHash)) {
+        const membership = await this.prisma.asUser(existing.id, (tx) => tx.membership.findFirst({ where: { userId: existing.id, role: 'OWNER', organization: { name: data.organizationName } } }));
+        if (membership) {
+          await this.prisma.user.update({ where: { id: existing.id }, data: { emailVerifiedAt: new Date() } });
+          return { userId: existing.id, organizationId: membership.organizationId, membershipId: membership.id, verificationRequired: false };
+        }
+      }
+      throw new BadRequestException({ code: 'EMAIL_IN_USE', message: 'Email is already registered' });
+    }
     const passwordHash = await bcrypt.hash(data.password, 12);
     const slugBase = data.organizationName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'org';
     const slug = `${slugBase}-${randomBytes(3).toString('hex')}`;
-    const user = await this.prisma.user.create({ data: { name: data.name, email, passwordHash } });
     const orgId = randomUUID();
-    const membership = await this.prisma.$transaction(async (tx) => {
+    const raw = skipEmailVerification ? null : opaqueToken();
+    const created = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({ data: { name: data.name, email, passwordHash, ...(skipEmailVerification ? { emailVerifiedAt: new Date() } : {}) } });
       await tx.$executeRaw`SELECT set_config('app.current_org', ${orgId}, true)`;
       const org = await tx.organization.create({ data: { id: orgId, name: data.organizationName, slug } });
       const row = await tx.membership.create({ data: { organizationId: org.id, userId: user.id, role: 'OWNER', allSites: true } });
@@ -55,12 +68,13 @@ export class AuthService {
       const plan = await tx.plan.upsert({ where: { name: 'Free' }, create: { name: 'Free', features: {} }, update: {} });
       await tx.subscription.create({ data: { organizationId: org.id, planId: plan.id } });
       await tx.$executeRaw`UPDATE organizations SET billing_owner_membership_id = ${row.id}::uuid WHERE id = ${org.id}::uuid`;
-      return row;
+      if (raw) {
+        await tx.verificationToken.create({ data: { userId: user.id, tokenHash: digest(raw), expiresAt: new Date(Date.now() + 86400000) } });
+        await this.email.send(email, 'Verify your email', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/verify?token=${raw}`);
+      }
+      return { user, membership: row };
     });
-    const raw = opaqueToken();
-    await this.prisma.verificationToken.create({ data: { userId: user.id, tokenHash: digest(raw), expiresAt: new Date(Date.now() + 86400000) } });
-    await this.email.send(email, 'Verify your email', `${process.env.WEB_ORIGIN ?? 'http://localhost:5173'}/verify?token=${raw}`);
-    return { userId: user.id, organizationId: orgId, membershipId: membership.id, verificationRequired: true };
+    return { userId: created.user.id, organizationId: orgId, membershipId: created.membership.id, verificationRequired: !skipEmailVerification };
   }
 
   async login(input: unknown) {

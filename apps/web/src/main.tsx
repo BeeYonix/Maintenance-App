@@ -111,8 +111,9 @@ function App() {
         setNotice('If that account exists, a password reset link has been sent.'); setMode('login');
       } else if (signup) {
         const data = registerOrganizationSchema.parse(raw);
-        await apiRequest('/auth/register-organization', { method: 'POST', body: JSON.stringify(data) }, API_URL);
-        setNotice('Account created. Verify your email using the link sent by the development mail adapter.');
+        const result = await apiRequest<{ verificationRequired: boolean }>('/auth/register-organization', { method: 'POST', body: JSON.stringify(data) }, API_URL);
+        setNotice(result.verificationRequired ? 'Account created. Check your email for the verification link.' : 'Organization ready. Sign in with your email and password.');
+        if (!result.verificationRequired) setMode('login');
       } else {
         const data = loginSchema.parse(raw);
         const response = await apiRequest<LoginResponse>('/auth/login', { method: 'POST', body: JSON.stringify(data) }, API_URL);
