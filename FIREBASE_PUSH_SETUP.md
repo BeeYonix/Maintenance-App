@@ -1,6 +1,6 @@
 # Android ticket push setup
 
-This app uses Firebase Cloud Messaging directly for Android. The API sends ticket events to registered FCM tokens. The foreground popup and repeating in-app buzzer remain separate. Android notification sounds are one-shot; a continuous buzzer while the app is backgrounded needs a later native foreground-service implementation.
+This app uses Firebase Cloud Messaging directly for Android. Technician offers use high-priority data messages. A native Android short foreground service shows a ticket notification and loops the bundled buzzer and vibration until acceptance or the 60-second deadline. If Android blocks service startup, it shows an ordinary ticket notification with a one-shot sound. Other ticket events still use normal notifications. The React Native popup remains the foreground ticket screen.
 
 ## Firebase console
 
@@ -23,6 +23,6 @@ For the Android build, copy `apps/mobile/google-services.json` into the build so
 
 ## Verification
 
-Use two physical phones. Raise a ticket from the supervisor phone with the technician app open, minimized, and locked. On a locked phone, the system notification should sound and vibrate without opening a full-screen ticket. Unlock and tap the notification to open the Incoming ticket, then accept it. Repeat with the app process closed. If the phone's notification permission, lock-screen display, or channel sound is off, enable it in Android settings. Also check the API logs for FCM errors and that invalid tokens become inactive.
+Use two physical phones with a new APK and the matching API version. Raise a ticket from the supervisor phone with the technician app open, minimized, and locked. The buzzer and vibration should run until acceptance or the 60-second deadline. On a locked phone, the persistent notification should appear without opening a full-screen ticket. Unlock and tap it to open the Incoming ticket. Also test two technicians: when one accepts, the other's buzzer should stop. Repeat with the app process closed. If the phone's notification permission or lock-screen display is off, enable it in Android settings. Check the API logs for FCM errors and that invalid tokens become inactive.
 
-FCM delivers notifications but does not guarantee an uninterrupted sound loop or an automatic full-screen display over the lock screen. Those require separate Android native work and are subject to operating-system restrictions.
+Android may downgrade or delay a high-priority FCM message. In that case the foreground service may not start and the ordinary notification fallback is used. Expo Go cannot test this native service; use the installed APK.

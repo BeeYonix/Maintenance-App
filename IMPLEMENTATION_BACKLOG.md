@@ -156,11 +156,19 @@ This file tracks work intentionally deferred, incomplete verification, and phase
 - [ ] Build and install a new signed APK when the remaining mobile changes are ready. The public download remains v0.1.3 at the user's request; the partial v0.1.4 build was stopped before publishing.
 - [x] Configure the technician offer channel for lock-screen visibility, buzzer sound, and vibration; keep normal owner alerts on their own channel; route notification taps to the technician's Incoming ticket. No full-screen intent is requested.
 - [ ] Test notifications, sound, vibration, and tap-to-open on physical Android phones with the app foregrounded, minimized, locked, and process closed after the next APK is built.
-- [ ] Implement and test a native Android foreground service if the buzzer must loop continuously while the app is minimized or locked. FCM notifications alone play a finite sound.
+- [x] Add a native Android short foreground service for high-priority technician offer pushes. It loops the supplied buzzer and vibration until the ticket is accepted or its 60-second offer expires; an ordinary notification is the fallback if Android blocks the service. Android Kotlin compilation passed; physical-device behavior still needs verification.
+- [ ] Build a signed APK and test the native service on two physical phones with the technician app open, minimized, and locked. Verify that another technician's acceptance stops the alert and that expiry stops it at the deadline.
+
 - [x] Prepare organization-specific WhatsApp sender connection: owner-only web setup screen, Meta Embedded Signup callback, encrypted per-organization token storage, sender routing for invitations and OTP, template status, and test-message endpoint. Local migration applied; API/web builds and sender-routing tests pass (2026-12-19).
 - [x] Build local Breakdown Buddy Android v0.1.5 (version code 6) as a universal APK; verify APK signature, package metadata, and hosted API URL. The APK is at `apps/mobile/android/app/build/outputs/apk/release/app-release.apk` and is not yet published to `/downloads/maintenance-latest.apk`.
 - [ ] In Meta tomorrow: confirm the client's existing WhatsApp Business number is eligible for the chosen Platform onboarding route; configure the Meta app ID, app secret, Embedded Signup config, encryption key, and approved invitation/authentication/test templates on the server; then connect the number in Organization → WhatsApp and verify delivery on real phones.
 - [ ] Deploy the WhatsApp API/web migration and publish the v0.1.5 APK to the hosted download URL after integration checks. The current local APK uses the hosted API and does not embed the sender number or Meta credentials.
+
+## Supervisor shift handover (2026-12-22)
+
+- [x] Add a designated supervisor to each ticket, a handover action limited to the current supervisor, and an audit event. The incoming supervisor is notified and sees the ticket in My tickets; only that supervisor can verify and close it. Ticket status, technician assignment, ETA, and downtime are preserved.
+- [x] Apply the handover migration to local PostgreSQL and pass the database-backed handover flow test, API build, and mobile typecheck.
+- [ ] Apply the handover migration and deploy the API to the VPS, then build and install a new Android APK before testing a real shift change on two supervisor phones.
 
 ## Owner-managed staff accounts and diagnosis choices (2026-12-19)
 

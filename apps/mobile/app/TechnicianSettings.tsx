@@ -8,8 +8,8 @@ type Preferences = { siteId?: string | null; preferences?: { pushEvents?: Record
 const colors = { background: '#111827', panel: '#202b3d', line: '#364152', text: '#f7f9ff', muted: '#9cb4d2', yellow: '#ffc228' };
 const events = [
   ['ticket.created', 'New tickets'], ['ticket.reopened', 'Reopened tickets'], ['ticket.transferred', 'Transferred tickets'], ['ticket.escalated', 'Unaccepted tickets'],
-  ['ticket.eta_set', 'Repair ETA'], ['ticket.eta_overrun', 'Overdue repairs'],
-  ['ticket.resolved', 'Resolved tickets'], ['ticket.closed', 'Closed tickets'],
+  ['ticket.accepted', 'Ticket accepted'], ['ticket.eta_set', 'Repair ETA'], ['ticket.eta_revised', 'ETA extended'], ['ticket.eta_overrun', 'Overdue repairs'],
+  ['ticket.resolved', 'Resolved tickets'], ['ticket.closed', 'Closed tickets'], ['ticket.supervisor_handoff', 'Shift handovers'],
 ] as const;
 
 export function TechnicianSettings({ call, sites, pushStatus, onSignOut }: { call: Call; sites: Site[]; pushStatus: string; onSignOut: () => void }) {

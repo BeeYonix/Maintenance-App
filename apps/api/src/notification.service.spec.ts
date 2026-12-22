@@ -6,7 +6,41 @@ import type { NotificationsGateway } from './notifications.gateway';
 import type { TicketQueueService } from './ticket-queue.service';
 
 describe('Android ticket push', () => {
-  it('uses the buzzer channel only for technician offers and never requests a full-screen intent', async () => {
+  it('uses recipients saved with the event when a handover push runs later', async () => {
+    const sendPush = jest.fn().mockResolvedValue(undefined);
+    const tx = {
+      ticket: { findFirst: jest.fn().mockResolvedValue({ status: 'REPAIR_IN_PROGRESS', acceptDeadlineAt: new Date(Date.now() + 60_000) }) },
+      notification: { findMany: jest.fn().mockResolvedValue([{ membershipId: 'incoming-supervisor', title: 'Ticket handed over to you', body: 'Review this repair.', priority: 'HIGH', membership: { role: 'SUPERVISOR' } }]) },
+    };
+    const prisma = { tenant: jest.fn((_orgId: string, work: (client: typeof tx) => Promise<unknown>) => work(tx)) } as unknown as PrismaService;
+    const service = new NotificationService(prisma, {} as EmailService, {} as NotificationsGateway, {} as TicketQueueService);
+    Reflect.set(service, 'sendPush', sendPush);
+
+    await service.sendPushJob({ organizationId: 'org', siteId: 'site', ticketId: 'ticket', event: 'supervisor_handoff' }, 'handoff-ticket-1');
+
+    expect(tx.notification.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ groupKey: 'handoff-ticket-1' }) }));
+    expect(sendPush).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ title: 'Ticket handed over to you' }), [{ id: 'incoming-supervisor', role: 'SUPERVISOR' }], expect.any(Date));
+  });
+
+  it('targets ticket changes to the current supervisor, relevant technician, and owners', () => {
+    const service = new NotificationService({} as PrismaService, {} as EmailService, {} as NotificationsGateway, {} as TicketQueueService);
+    const targets = [
+      { id: 'supervisor-current', role: 'SUPERVISOR' }, { id: 'supervisor-other', role: 'SUPERVISOR' },
+      { id: 'technician-new', role: 'TECHNICIAN' }, { id: 'technician-other', role: 'TECHNICIAN' },
+      { id: 'owner', role: 'OWNER' },
+    ].map((target) => ({ ...target, name: null, email: `${target.id}@example.test`, assignedSiteIds: ['site'], allSites: target.role === 'OWNER' }));
+    const ticket = { targetTechnicianIds: ['technician-new'], assignedToMembershipId: 'technician-new', responsibleSupervisorMembershipId: 'supervisor-current' };
+    const recipientIds = (event: string) => Reflect.get(service, 'recipients').call(service, { event }, ticket, targets).map((target: { id: string }) => target.id);
+
+    expect(recipientIds('transferred')).toEqual(['supervisor-current', 'technician-new', 'owner']);
+    expect(recipientIds('accepted')).toEqual(['supervisor-current', 'owner']);
+    expect(recipientIds('eta_revised')).toEqual(['supervisor-current', 'owner']);
+    expect(recipientIds('resolved')).toEqual(['supervisor-current', 'owner']);
+    expect(recipientIds('closed')).toEqual(['technician-new', 'owner']);
+    expect(recipientIds('supervisor_handoff')).toEqual(['supervisor-current']);
+  });
+
+  it('uses a high-priority data push for technician offers and a normal notification for owners', async () => {
     const send = jest.fn().mockResolvedValue('sent');
     const tx = {
       notificationPreference: { findMany: jest.fn().mockResolvedValue([]) },
@@ -27,13 +61,15 @@ describe('Android ticket push', () => {
         { id: 'technician', role: 'TECHNICIAN', name: null, email: 'tech@example.test', assignedSiteIds: ['site'], allSites: false },
         { id: 'owner', role: 'OWNER', name: null, email: 'owner@example.test', assignedSiteIds: [], allSites: true },
       ],
+      new Date('2026-12-22T12:01:00Z'),
     );
 
     expect(send).toHaveBeenCalledTimes(2);
     const messages = send.mock.calls.map(([message]) => message);
-    expect(messages.find((message) => message.token.startsWith('tech-token')).android.notification).toMatchObject({ channelId: 'TicketAlertsV2', sound: 'ticket_alert_notification', visibility: 'public' });
-    expect(messages.find((message) => message.token.startsWith('owner-token')).android.notification.channelId).toBe('Normal');
-    expect(messages.every((message) => message.android.notification.fullScreenIntent === undefined)).toBe(true);
+    expect(messages.find((message) => message.token.startsWith('tech-token'))).toMatchObject({ data: { alertKind: 'technician-offer', deadlineAt: '2026-12-22T12:01:00.000Z' }, android: { priority: 'high' } });
+    expect(messages.find((message) => message.token.startsWith('tech-token')).notification).toBeUndefined();
+    expect(messages.find((message) => message.token.startsWith('owner-token')).android.notification.channelId).toBe('TicketUpdatesV1');
+    expect(messages.every((message) => message.android.notification?.fullScreenIntent === undefined)).toBe(true);
   });
 });
 

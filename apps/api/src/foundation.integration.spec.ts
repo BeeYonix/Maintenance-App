@@ -20,7 +20,7 @@ const orgs: string[] = [];
 
 async function ticketFixture() {
   const org = await makeOrg('ticket-flow');
-  const users = await Promise.all(['supervisor', 'tech-one', 'tech-two', 'outside-tech'].map((name) => prisma.user.create({ data: { email: `${name}-${randomUUID()}@example.test`, passwordHash: 'unused' } })));
+  const users = await Promise.all(['supervisor', 'tech-one', 'tech-two', 'outside-tech', 'next-supervisor', 'outside-supervisor'].map((name) => prisma.user.create({ data: { email: `${name}-${randomUUID()}@example.test`, passwordHash: 'unused' } })));
   const data = await prisma.tenant(org.id, async (tx) => {
     const siteA = await tx.site.create({ data: { organizationId: org.id, name: 'Plant A', code: 'PUNE' } });
     const siteB = await tx.site.create({ data: { organizationId: org.id, name: 'Plant B', code: 'MUM' } });
@@ -29,14 +29,18 @@ async function ticketFixture() {
     const techOne = await tx.membership.create({ data: { organizationId: org.id, userId: users[1]!.id, role: 'TECHNICIAN' } });
     const techTwo = await tx.membership.create({ data: { organizationId: org.id, userId: users[2]!.id, role: 'TECHNICIAN' } });
     const outsideTech = await tx.membership.create({ data: { organizationId: org.id, userId: users[3]!.id, role: 'TECHNICIAN' } });
+    const nextSupervisor = await tx.membership.create({ data: { organizationId: org.id, userId: users[4]!.id, role: 'SUPERVISOR' } });
+    const outsideSupervisor = await tx.membership.create({ data: { organizationId: org.id, userId: users[5]!.id, role: 'SUPERVISOR' } });
     await tx.membershipSite.createMany({ data: [
       { organizationId: org.id, membershipId: supervisor.id, siteId: siteA.id },
       { organizationId: org.id, membershipId: techOne.id, siteId: siteA.id },
       { organizationId: org.id, membershipId: techTwo.id, siteId: siteA.id },
       { organizationId: org.id, membershipId: outsideTech.id, siteId: siteB.id },
+      { organizationId: org.id, membershipId: nextSupervisor.id, siteId: siteA.id },
+      { organizationId: org.id, membershipId: outsideSupervisor.id, siteId: siteB.id },
     ] });
     const asset = await tx.asset.create({ data: { organizationId: org.id, siteId: siteA.id, name: 'Hydraulic Press', qrCodeValue: `maintenance://asset/${randomUUID()}` } });
-    return { siteA, siteB, supervisor, techOne, techTwo, outsideTech, asset };
+    return { siteA, siteB, supervisor, nextSupervisor, outsideSupervisor, techOne, techTwo, outsideTech, asset };
   });
   const storage = { upload: async () => undefined, remove: async () => undefined, readUrl: async () => '' };
   const service = new TicketsService(prisma as never, storage as never, createNotificationService());
@@ -285,6 +289,26 @@ suite('Phase 1 foundation integration', () => {
     await expect(service.accept(first as never, ticket.id)).rejects.toMatchObject({ status: 403 });
     await expect(service.accept(second as never, ticket.id)).resolves.toMatchObject({ status: 'ACCEPTED', brokenSince: ticket.brokenSince });
     await expect(prisma.tenant(org.id, (tx) => tx.asset.findUnique({ where: { id: data.asset.id }, select: { status: true } }))).resolves.toEqual({ status: 'BROKEN' });
+  });
+
+  it('hands an unresolved ticket to the next unit supervisor without changing repair timing', async () => {
+    const { service, data, principal } = await ticketFixture();
+    const outgoing = principal(data.supervisor.id, 'SUPERVISOR', data.siteA.id);
+    const incoming = principal(data.nextSupervisor.id, 'SUPERVISOR', data.siteA.id);
+    const technician = principal(data.techOne.id, 'TECHNICIAN', data.siteA.id);
+    const ticket = await service.create(outgoing as never, { assetId: data.asset.id, description: 'Press stopped during production' }, photo);
+    await service.accept(technician as never, ticket.id);
+    await service.diagnose(technician as never, ticket.id, { diagnosis: 'Pressure valve failed', etaMinutes: 30 });
+    await expect(service.handoffSupervisor(outgoing as never, ticket.id, { supervisorId: data.outsideSupervisor.id })).rejects.toMatchObject({ status: 400 });
+    const handedOver = await service.handoffSupervisor(outgoing as never, ticket.id, { supervisorId: data.nextSupervisor.id, note: 'Please verify after the repair' });
+    expect(handedOver).toMatchObject({ status: 'REPAIR_IN_PROGRESS', responsibleSupervisorMembershipId: data.nextSupervisor.id, brokenSince: ticket.brokenSince, acceptedAt: expect.any(Date), etaAt: expect.any(Date) });
+    expect(handedOver.events.at(-1)).toMatchObject({ type: 'SUPERVISOR_HANDOFF', details: { toSupervisorId: data.nextSupervisor.id } });
+    expect((await service.list(outgoing as never, {})).items.map((item) => item.id)).not.toContain(ticket.id);
+    expect((await service.list(incoming as never, {})).items.map((item) => item.id)).toContain(ticket.id);
+    await expect(service.handoffSupervisor(outgoing as never, ticket.id, { supervisorId: data.nextSupervisor.id })).rejects.toMatchObject({ status: 403 });
+    await service.resolve(technician as never, ticket.id, { resolution: 'Replaced pressure valve and tested operation' });
+    await expect(service.close(outgoing as never, ticket.id)).rejects.toMatchObject({ status: 403 });
+    await expect(service.close(incoming as never, ticket.id)).resolves.toMatchObject({ status: 'CLOSED', responsibleSupervisorMembershipId: data.nextSupervisor.id });
   });
 
   it('rejects duplicate open tickets and denies technicians outside the ticket site', async () => {

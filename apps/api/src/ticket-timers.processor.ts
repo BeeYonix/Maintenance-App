@@ -46,7 +46,7 @@ export class TicketTimersProcessor implements OnModuleInit, OnModuleDestroy {
         await this.notifications.handlePushReceipts(job.data.organizationId as string, job.data.receiptRefs as { id: string; token: string }[]);
         break;
       case 'push_notification':
-        await this.notifications.sendPushJob(job.data.notice as TicketNotice);
+        await this.notifications.sendPushJob(job.data.notice as TicketNotice, job.data.groupKey as string);
         break;
       default:
         this.logger.warn(`Ignoring unknown timer job: ${job.name}`);

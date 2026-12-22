@@ -1,6 +1,7 @@
 import React from 'react';
+import { machineLabel } from '@maintenance/api-client';
 import { API_URL } from '../src/config/api';
-import { ActivityIndicator, Alert, AppState, Image, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, Vibration, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Image, NativeModules, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, Vibration, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TechnicianSettings } from './TechnicianSettings';
 import { BrandLockup } from '../src/components/brand/BrandLockup';
@@ -20,7 +21,7 @@ type Ticket = {
   id: string; ticketNo: string; status: string; description: string; priority?: string; createdAt: string; acceptedAt: string | null; resolvedAt: string | null;
   acceptDeadlineAt: string; etaAt: string | null; etaMinutes?: number | null; diagnosis: string | null;
   site: { id: string; name: string; code: string };
-  asset: { name: string };
+  asset: { name: string; machineCode: string | null };
   raisedBy: { user: { name: string | null; email: string } };
   assignedTo: { id: string; user?: { name: string | null } } | null;
   attachments?: { id: string; url?: string }[];
@@ -90,7 +91,8 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
 
   const incoming = tickets.filter((ticket) => ticket.status === 'RAISED');
   const ringingTicket = unacceptedTickets[0];
-  const shouldSound = foreground && !!ringingTicket;
+  const nativeAlert = NativeModules.TicketAlertNative as { stopTicket: (id: string) => void; stopAll: () => void } | undefined;
+  const shouldSound = foreground && !!ringingTicket && !nativeAlert;
   React.useEffect(() => {
     if (!shouldSound) { alertSound.pause(); Vibration.cancel(); return; }
     let cancelled = false;
@@ -126,6 +128,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
     setAlertBusy(true); setAlertError('');
     try {
       const updated = await call<Ticket>(`/tickets/${alertTicket.id}/accept`, { method: 'POST' });
+      (NativeModules.TicketAlertNative as { stopTicket?: (id: string) => void } | undefined)?.stopTicket?.(updated.id);
       setUnacceptedTickets((current) => current.filter((ticket) => ticket.id !== updated.id));
       setTickets((current) => current.map((ticket) => ticket.id === updated.id ? updated : ticket));
       setAlertClosing(true);
@@ -171,8 +174,8 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
       <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => { setMotion({ preset: 'crossFade', direction: 'forward' }); setSection(item); void Haptics.selectionAsync().catch(() => undefined); }} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
       <Text style={s.hint}>{section === 'Incoming' ? 'Incoming: accept before the timer ends' : section === 'Active' ? 'Your accepted tickets and active repairs' : 'Repairs completed by you'}</Text>
       {error ? <Text style={s.error}>{error}</Text> : null}
-      {loading ? <Skeleton rows={3} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket, index) => <StaggerItem index={index} key={ticket.id}><MotionPressable accessibilityRole="button" onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></MotionPressable></StaggerItem>)}
-      {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
+      {loading ? <Skeleton rows={3} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket, index) => <StaggerItem index={index} key={ticket.id}><MotionPressable accessibilityRole="button" onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></MotionPressable></StaggerItem>)}
+      {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
       <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
     </ScrollView>}</ScreenTransition>
     <TechnicianTicketPopup ticket={alertTicket} token={token} serverNow={now + offset} busy={alertBusy} closing={alertClosing} error={alertError} onAccept={() => void acceptAlert()} onDetails={() => { if (alertTicket) void open(alertTicket); dismissAlert(); setSettingsOpen(false); }} onDismiss={dismissAlert} />
@@ -206,11 +209,11 @@ function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, 
       {ticket.status === 'RAISED' ? <>
         <View style={s.ticketHeading}><Text style={s.hint}>New ticket {ticket.ticketNo}</Text><Text style={[s.badgeText, s.priority]}>{ticket.priority || 'HIGH'}</Text></View>
         <View style={s.countCircle}><Text style={s.countNumber}>{clock(remaining)}</Text><Text style={s.ticketMeta}>to accept</Text></View>
-        <Text style={s.machineTitle}>{ticket.asset.name}</Text><Text style={s.ticketMeta}>{ticket.site.name} · raised by {ticket.raisedBy.user.name || ticket.raisedBy.user.email}</Text>
+        <Text style={s.machineTitle}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · raised by {ticket.raisedBy.user.name || ticket.raisedBy.user.email}</Text>
         {photo ? <Image source={{ uri: `${API_URL}/tickets/${ticket.id}/photo/${photo.id}`, headers: { authorization: `Bearer ${token}` } }} style={s.photo} resizeMode="cover" /> : <View style={s.photoPlaceholder}><Text style={s.ticketMeta}>Photo from supervisor unavailable</Text></View>}
         <View style={s.note}><Text style={s.noteText}>{ticket.description}</Text></View>
       </> : ticket.status === 'ACCEPTED' ? <>
-        <Text style={s.machineTitle}>Diagnosis and ETA</Text><Text style={s.hint}>{ticket.asset.name} · {ticket.ticketNo}</Text>
+        <Text style={s.machineTitle}>Diagnosis and ETA</Text><Text style={s.hint}>{machineLabel(ticket.asset)} · {ticket.ticketNo}</Text>
         <Text style={s.fieldLabel}>Likely cause</Text><View style={s.chips}>{likelyCauses.map((item) => <Chip key={item} label={item} selected={cause === item} onPress={() => setCause(item)} />)}</View>
         <Text style={s.fieldLabel}>What did you find?</Text><TextInput style={[s.input, s.finding]} multiline placeholder="Describe the issue and planned repair" placeholderTextColor={c.muted} value={finding} onChangeText={setFinding} />
         <Text style={s.fieldLabel}>Estimated fix time</Text><View style={s.chips}>{[[15, '15 min'], [30, '30 min'], [60, '1 hr'], [120, '2 hr'], [0, 'Custom']].map(([value, label]) => <Chip key={String(value)} label={String(label)} selected={eta === value} onPress={() => setEta(Number(value))} />)}</View>
@@ -218,7 +221,7 @@ function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, 
         <Pressable style={s.toggle} onPress={() => setSpare((value) => !value)}><Text style={s.noteText}>Spare part needed</Text><Text style={[s.noteText, { color: c.yellow }]}>{spare ? 'Yes' : 'No'}</Text></Pressable>
         <Text style={s.hint}>The supervisor and owner will see the ETA when you start the timer.</Text>
       </> : <>
-        <View style={s.ticketHeading}><Text style={s.hint}>{ticket.ticketNo} · {ticket.asset.name}</Text><Text style={[s.badgeText, { color: c.blue }]}>{ticket.status === 'REPAIR_IN_PROGRESS' ? 'IN REPAIR' : ticket.status === 'RESOLVED_BY_TECH' ? 'AWAITING SUPERVISOR' : 'DONE'}</Text></View>
+        <View style={s.ticketHeading}><Text style={s.hint}>{ticket.ticketNo} · {machineLabel(ticket.asset)}</Text><Text style={[s.badgeText, { color: c.blue }]}>{ticket.status === 'REPAIR_IN_PROGRESS' ? 'IN REPAIR' : ticket.status === 'RESOLVED_BY_TECH' ? 'AWAITING SUPERVISOR' : 'DONE'}</Text></View>
         {ticket.status === 'REPAIR_IN_PROGRESS' && <><Text style={[s.hint, { textAlign: 'center', marginTop: 28 }]}>Time left to fix</Text><Text style={s.repairCountdown}>{clock(remaining)}</Text><Text style={[s.hint, { textAlign: 'center' }]}>{ticket.etaAt ? `Machine back by ${new Date(ticket.etaAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'ETA pending'}</Text>
         <View style={s.progressTrack}><View style={[s.progressBar, { width: `${progress}%`, backgroundColor: remaining > 0 ? c.blue : c.yellow }]} /></View></>}
         <View style={s.note}><Text style={s.ticketName}>Diagnosis</Text><Text style={s.noteText}>{ticket.diagnosis || 'No diagnosis recorded'}</Text></View>

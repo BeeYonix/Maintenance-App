@@ -1,4 +1,5 @@
 import React from 'react';
+import { compareMachinesByCode } from '@maintenance/api-client';
 
 type Unit = { id: string; name: string; running: number; broken: number; underMaintenance: number; openTickets: number };
 type Machine = { id: string; name: string; machineCode: string | null; site: { id: string } };
@@ -9,7 +10,7 @@ function duration(minutes: number) { const rounded = Math.round(minutes); const 
 
 export function UnitOverview({ units, machines, downtime }: { units: Unit[]; machines: Machine[]; downtime?: MonthlyDowntime }) {
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
-  const machinesByUnit = new Map(units.map((unit) => [unit.id, machines.filter((machine) => machine.site.id === unit.id)]));
+  const machinesByUnit = new Map(units.map((unit) => [unit.id, machines.filter((machine) => machine.site.id === unit.id).sort(compareMachinesByCode)]));
   const months = downtime?.months ?? [];
   const columns = [0, 1, 2];
   const unitDowntime = (monthIndex: number, unitId: string) => months[monthIndex]?.byUnit[unitId] ?? 0;

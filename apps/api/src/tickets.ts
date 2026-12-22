@@ -16,10 +16,12 @@ import { MAX_TICKET_IMAGE_BYTES, validateTicketImage } from './ticket-image';
 
 type Upload = { buffer: Buffer; size: number; mimetype: string } | undefined;
 const transferSchema = z.object({ technicianId: z.string().uuid(), reason: z.string().trim().min(5).max(500) }).strict();
+const supervisorHandoffSchema = z.object({ supervisorId: z.string().uuid(), note: z.string().trim().max(500).optional() }).strict();
 const detailInclude = {
-  asset: { select: { id: true, name: true, status: true } },
+  asset: { select: { id: true, name: true, machineCode: true, status: true } },
   site: { select: { id: true, name: true, code: true } },
   raisedBy: { select: { id: true, user: { select: { id: true, name: true, email: true, phone: true } } } },
+  responsibleSupervisor: { select: { id: true, user: { select: { id: true, name: true, email: true, phone: true } } } },
   assignedTo: { select: { id: true, user: { select: { id: true, name: true, email: true, phone: true } } } },
   attachments: { orderBy: { createdAt: 'asc' as const } },
   events: { orderBy: { createdAt: 'asc' as const } },
@@ -72,7 +74,7 @@ export class TicketsService {
         const now = new Date();
         const ticket = await tx.ticket.create({ data: {
           id, organizationId: user.orgId, siteId: asset.siteId, assetId: asset.id, ticketNo,
-          raisedByMembershipId: user.membershipId, description: data.description, priority: data.priority, targetTechnicianIds: technicianIds,
+          raisedByMembershipId: user.membershipId, responsibleSupervisorMembershipId: user.membershipId, description: data.description, priority: data.priority, targetTechnicianIds: technicianIds,
           status: 'RAISED', acceptDeadlineAt: new Date(now.getTime() + settings.acceptTimeoutSeconds * 1000), brokenSince: now,
         } });
         await tx.asset.update({ where: { id: asset.id }, data: { status: 'BROKEN' } });
@@ -121,7 +123,7 @@ export class TicketsService {
         ? { OR: [{ siteId: { in: user.siteIds } }, { siteId: { in: fallbackSiteIds }, status: 'RAISED' as const, isEscalated: true }] }
         : { siteId: { in: user.siteIds } };
       const rows = await tx.ticket.findMany({
-        where: { organizationId: user.orgId, ...(repairIds ? { id: { in: repairIds.map((row) => row.id) } } : {}), ...(siteScope ? { AND: [siteScope, ...(requestedSiteId ? [{ siteId: requestedSiteId }] : []), ...(input.status ? [{ status: input.status }] : [])] } : { ...(requestedSiteId ? { siteId: requestedSiteId } : {}), ...(input.status ? { status: input.status } : {}) }), ...(input.assetId ? { assetId: input.assetId } : {}), ...(input.from || input.to ? { AND: [...(input.from ? [{ OR: [{ resolvedAt: { gt: new Date(input.from) } }, { resolvedAt: null }] }] : []), ...(input.to ? [{ brokenSince: { lt: new Date(input.to) } }] : [])] } : {}), ...(user.role === 'TECHNICIAN' ? { OR: [{ status: { not: 'RAISED' as const } }, { targetTechnicianIds: { isEmpty: true } }, { targetTechnicianIds: { has: user.membershipId } }, { isEscalated: true }] } : {}) },
+        where: { organizationId: user.orgId, ...(user.role === 'SUPERVISOR' ? { responsibleSupervisorMembershipId: user.membershipId } : {}), ...(repairIds ? { id: { in: repairIds.map((row) => row.id) } } : {}), ...(siteScope ? { AND: [siteScope, ...(requestedSiteId ? [{ siteId: requestedSiteId }] : []), ...(input.status ? [{ status: input.status }] : [])] } : { ...(requestedSiteId ? { siteId: requestedSiteId } : {}), ...(input.status ? { status: input.status } : {}) }), ...(input.assetId ? { assetId: input.assetId } : {}), ...(input.from || input.to ? { AND: [...(input.from ? [{ OR: [{ resolvedAt: { gt: new Date(input.from) } }, { resolvedAt: null }] }] : []), ...(input.to ? [{ brokenSince: { lt: new Date(input.to) } }] : [])] } : {}), ...(user.role === 'TECHNICIAN' ? { OR: [{ status: { not: 'RAISED' as const } }, { targetTechnicianIds: { isEmpty: true } }, { targetTechnicianIds: { has: user.membershipId } }, { isEscalated: true }] } : {}) },
         ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
         take: input.limit + 1, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: detailInclude,
       });
@@ -278,7 +280,7 @@ export class TicketsService {
       await tx.ticketEvent.create({ data: { organizationId: user.orgId, ticketId, actorMembershipId: user.membershipId, type: 'ETA_REVISED', fromStatus: 'REPAIR_IN_PROGRESS', toStatus: 'REPAIR_IN_PROGRESS', details: { previousEtaMinutes: ticket.etaMinutes, etaMinutes, etaAt: etaAt.toISOString(), reason } } });
       return { siteId: ticket.siteId, ticket: await tx.ticket.findUniqueOrThrow({ where: { id: ticketId }, include: detailInclude }) };
     });
-    await this.notifications.ticketEvent({ organizationId: user.orgId, siteId: result.siteId, ticketId, event: 'eta_set' });
+    await this.notifications.ticketEvent({ organizationId: user.orgId, siteId: result.siteId, ticketId, event: 'eta_revised' });
     return result.ticket;
   }
 
@@ -311,14 +313,36 @@ export class TicketsService {
     return this.get(user, ticketId);
   }
 
+  async handoffSupervisor(user: Principal, ticketId: string, input: unknown) {
+    requireRole(user, 'SUPERVISOR');
+    const { supervisorId, note } = supervisorHandoffSchema.parse(input);
+    if (supervisorId === user.membershipId) throw new BadRequestException('Select another supervisor');
+    const result = await this.prisma.tenant(user.orgId, async (tx) => {
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { siteId: true, status: true, responsibleSupervisorMembershipId: true } });
+      if (!ticket) throw new NotFoundException();
+      assertSiteScope(user, ticket.siteId);
+      if (ticket.status === 'CLOSED') throw new ConflictException('A closed ticket cannot be handed over');
+      if (ticket.responsibleSupervisorMembershipId !== user.membershipId) throw new ForbiddenException('Only the current supervisor can hand off this ticket');
+      const recipient = await tx.membership.findFirst({ where: { id: supervisorId, organizationId: user.orgId, role: 'SUPERVISOR', active: true, OR: [{ allSites: true }, { sites: { some: { siteId: ticket.siteId } } }] }, select: { id: true, user: { select: { name: true, email: true } } } });
+      if (!recipient) throw new BadRequestException('Select an active supervisor assigned to this unit');
+      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: ticket.status, responsibleSupervisorMembershipId: user.membershipId }, data: { responsibleSupervisorMembershipId: supervisorId } });
+      if (updated.count !== 1) throw new ConflictException('Ticket changed before it could be handed over');
+      await tx.ticketEvent.create({ data: { organizationId: user.orgId, ticketId, actorMembershipId: user.membershipId, type: 'SUPERVISOR_HANDOFF', fromStatus: ticket.status, toStatus: ticket.status, details: { fromSupervisorId: user.membershipId, toSupervisorId: supervisorId, toSupervisorName: recipient.user.name || recipient.user.email, note: note || null } } });
+      return { siteId: ticket.siteId, ticket: await tx.ticket.findUniqueOrThrow({ where: { id: ticketId }, include: detailInclude }) };
+    });
+    await this.notifications.ticketEvent({ organizationId: user.orgId, siteId: result.siteId, ticketId, event: 'supervisor_handoff' });
+    return result.ticket;
+  }
+
   async close(user: Principal, ticketId: string) {
     requireRole(user, 'SUPERVISOR');
     const result = await this.prisma.tenant(user.orgId, async (tx) => {
-      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, status: true } });
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, status: true, responsibleSupervisorMembershipId: true } });
       if (!ticket) throw new NotFoundException();
       assertSiteScope(user, ticket.siteId);
+      if (ticket.responsibleSupervisorMembershipId !== user.membershipId) throw new ForbiddenException('Only the current supervisor can close this ticket');
       assertTicketTransition(ticket.status, 'CLOSED');
-      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RESOLVED_BY_TECH' }, data: { status: 'CLOSED', closedAt: new Date() } });
+      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RESOLVED_BY_TECH', responsibleSupervisorMembershipId: user.membershipId }, data: { status: 'CLOSED', closedAt: new Date() } });
       if (updated.count !== 1) throw new ConflictException({ code: 'INVALID_TICKET_TRANSITION', message: 'Ticket changed before closure' });
       await tx.ticketEvent.create({ data: { organizationId: user.orgId, ticketId, actorMembershipId: user.membershipId, type: 'TICKET_CLOSED', fromStatus: 'RESOLVED_BY_TECH', toStatus: 'CLOSED' } });
       return { siteId: ticket.siteId };
@@ -330,9 +354,10 @@ export class TicketsService {
   async reopen(user: Principal, ticketId: string) {
     requireRole(user, 'SUPERVISOR');
     const result = await this.prisma.tenant(user.orgId, async (tx) => {
-      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, assetId: true, status: true } });
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, organizationId: user.orgId }, select: { id: true, siteId: true, assetId: true, status: true, responsibleSupervisorMembershipId: true } });
       if (!ticket) throw new NotFoundException();
       assertSiteScope(user, ticket.siteId);
+      if (ticket.responsibleSupervisorMembershipId !== user.membershipId) throw new ForbiddenException('Only the current supervisor can reopen this ticket');
       if (ticket.status !== 'RESOLVED_BY_TECH') throw new ConflictException({ code: 'INVALID_TICKET_TRANSITION', message: 'Only a repair awaiting supervisor verification can be reopened' });
       const [siteSettings, organizationSettings] = await Promise.all([
         tx.siteSettings.findFirst({ where: { organizationId: user.orgId, siteId: ticket.siteId } }),
@@ -340,7 +365,7 @@ export class TicketsService {
       ]);
       const settings = resolveWorkflowSettings(siteSettings as SiteWorkflowOverrides | null, organizationSettings as Partial<WorkflowSettings> | null);
       const now = new Date();
-      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RESOLVED_BY_TECH' }, data: {
+      const updated = await tx.ticket.updateMany({ where: { id: ticketId, organizationId: user.orgId, status: 'RESOLVED_BY_TECH', responsibleSupervisorMembershipId: user.membershipId }, data: {
         status: 'RAISED', assignedToMembershipId: null, acceptedAt: null, diagnosis: null, etaMinutes: null, etaAt: null,
         etaOverrunAt: null, resolvedAt: null, closedAt: null, isEscalated: false,
         acceptDeadlineAt: new Date(now.getTime() + settings.acceptTimeoutSeconds * 1000),
@@ -394,6 +419,7 @@ export class TicketsController {
   @Get(':ticketId/photo/:attachmentId') photo(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Param('attachmentId') attachmentId: string, @Res() response: Response) { return this.tickets.photo(user, id, attachmentId, response); }
   @Post(':ticketId/accept') accept(@CurrentUser() user: Principal, @Param('ticketId') id: string) { return this.tickets.accept(user, id); }
   @Post(':ticketId/transfer') transfer(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.transfer(user, id, body); }
+  @Post(':ticketId/supervisor-handoff') handoffSupervisor(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.handoffSupervisor(user, id, body); }
   @Post(':ticketId/diagnosis') diagnose(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.diagnose(user, id, body); }
   @Patch(':ticketId/eta') reviseEta(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.reviseEta(user, id, body); }
   @Post(':ticketId/resolve') resolve(@CurrentUser() user: Principal, @Param('ticketId') id: string, @Body() body: unknown) { return this.tickets.resolve(user, id, body); }

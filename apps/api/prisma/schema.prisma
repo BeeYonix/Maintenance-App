@@ -149,6 +149,7 @@ model Membership {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   sites MembershipSite[]
   raisedTickets Ticket[] @relation("TicketRaisedBy")
+  responsibleTickets Ticket[] @relation("TicketResponsibleSupervisor")
   assignedTickets Ticket[] @relation("TicketAssignedTo")
   ticketComments TicketComment[]
   notificationPreferences NotificationPreference[]
@@ -313,6 +314,7 @@ model Ticket {
   assetId String @map("asset_id") @db.Uuid
   ticketNo String @map("ticket_no")
   raisedByMembershipId String @map("raised_by") @db.Uuid
+  responsibleSupervisorMembershipId String @map("responsible_supervisor_id") @db.Uuid
   assignedToMembershipId String? @map("assigned_to") @db.Uuid
   targetTechnicianIds String[] @default([]) @map("target_technician_ids") @db.Uuid
   description String
@@ -334,6 +336,7 @@ model Ticket {
   site Site @relation(fields: [siteId], references: [id], onDelete: Restrict)
   asset Asset @relation(fields: [assetId], references: [id], onDelete: Restrict)
   raisedBy Membership @relation("TicketRaisedBy", fields: [raisedByMembershipId], references: [id], onDelete: Restrict)
+  responsibleSupervisor Membership @relation("TicketResponsibleSupervisor", fields: [responsibleSupervisorMembershipId], references: [id], onDelete: Restrict)
   assignedTo Membership? @relation("TicketAssignedTo", fields: [assignedToMembershipId], references: [id], onDelete: SetNull)
   attachments TicketAttachment[]
   events TicketEvent[]
@@ -343,6 +346,7 @@ model Ticket {
   @@index([organizationId, siteId])
   @@index([organizationId, status, createdAt])
   @@index([organizationId, assetId, status])
+  @@index([organizationId, responsibleSupervisorMembershipId, status])
   @@map("tickets")
 }
 

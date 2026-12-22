@@ -43,6 +43,15 @@ export class UsersController {
     }));
   }
 
+  @Get('supervisors')
+  async supervisors(@CurrentUser() user: Principal, @Query('siteId') siteId: string) {
+    if (user.role !== 'SUPERVISOR' || !z.string().uuid().safeParse(siteId).success || (!user.allSites && !user.siteIds.includes(siteId))) throw new ForbiddenException();
+    return this.prisma.tenant(user.orgId, (tx) => tx.membership.findMany({
+      where: { organizationId: user.orgId, role: 'SUPERVISOR', active: true, OR: [{ allSites: true }, { sites: { some: { siteId } } }] },
+      select: { id: true, user: { select: { name: true, email: true } } }, orderBy: { user: { email: 'asc' } },
+    }));
+  }
+
   @Get()
   async list(@CurrentUser() user: Principal) {
     if (!['OWNER', 'ADMIN', 'SITE_MANAGER'].includes(user.role)) throw new ForbiddenException();

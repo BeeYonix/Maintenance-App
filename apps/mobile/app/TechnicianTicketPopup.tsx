@@ -1,4 +1,5 @@
 import React from 'react';
+import { machineLabel } from '@maintenance/api-client';
 import { API_URL } from '../src/config/api';
 import { AccessibilityInfo, ActivityIndicator, Image, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,7 +8,7 @@ import * as Haptics from 'expo-haptics';
 
 export type IncomingAlertTicket = {
   id: string; ticketNo: string; priority?: string; description: string; createdAt: string; acceptDeadlineAt: string;
-  site: { name: string }; asset: { name: string }; attachments?: { id: string }[];
+  site: { name: string }; asset: { name: string; machineCode: string | null }; attachments?: { id: string }[];
 };
 
 const priorityColors: Record<string, [string, string]> = {
@@ -37,7 +38,7 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, closing 
     if (soundedTicket.current !== `${ticket.id}:${ticket.acceptDeadlineAt}`) {
       soundedTicket.current = `${ticket.id}:${ticket.acceptDeadlineAt}`;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
-      void AccessibilityInfo.announceForAccessibility(`New breakdown. ${ticket.asset.name}. Accept this ticket.`);
+      void AccessibilityInfo.announceForAccessibility(`New breakdown. ${machineLabel(ticket.asset)}. Accept this ticket.`);
     }
     return () => { clearInterval(timer); cancelAnimation(pulse); };
   }, [ticket?.id, ticket?.acceptDeadlineAt, reduceMotion]);
@@ -68,7 +69,7 @@ export function TechnicianTicketPopup({ ticket, token, serverNow, busy, closing 
         <View style={{ height: 6, backgroundColor: '#374151' }}><View style={{ height: 6, width: `${Math.min(100, remaining / total * 100)}%`, backgroundColor: color }} /></View>
         <ScrollView contentContainerStyle={{ padding: 22, gap: 16 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: '#FBBF24' }} /><Text style={{ color: '#FBBF24', fontWeight: '800', fontSize: 13 }}>NEW BREAKDOWN</Text></View><Text style={{ color: chipText, backgroundColor: chipBackground, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 5, fontSize: 12, fontWeight: '800' }}>{ticket.priority ?? 'MEDIUM'}</Text></View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}><View style={{ width: 112, height: 112, justifyContent: 'center', alignItems: 'center' }}><Animated.View style={[{ position: 'absolute', width: 112, height: 112, borderRadius: 56, borderWidth: 3, borderColor: color }, pulseStyle]} /><View style={{ width: 112, height: 112, borderRadius: 56, borderWidth: 10, borderColor: color, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color, fontSize: 33, fontWeight: '800' }}>{label}</Text><Text style={{ color: '#9CA3AF', fontSize: 12 }}>{remaining === 0 ? 'overdue' : 'to accept'}</Text></View></View><View style={{ flex: 1 }}><Text style={{ color: '#F9FAFB', fontSize: 24, lineHeight: 28, fontWeight: '800' }}>{ticket.asset.name}</Text><Text style={{ color: '#9CA3AF', marginTop: 6, fontSize: 13 }}>{ticket.site.name}</Text><Text style={{ color: '#9CA3AF', fontSize: 13 }}>{ticket.ticketNo}</Text></View></View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}><View style={{ width: 112, height: 112, justifyContent: 'center', alignItems: 'center' }}><Animated.View style={[{ position: 'absolute', width: 112, height: 112, borderRadius: 56, borderWidth: 3, borderColor: color }, pulseStyle]} /><View style={{ width: 112, height: 112, borderRadius: 56, borderWidth: 10, borderColor: color, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color, fontSize: 33, fontWeight: '800' }}>{label}</Text><Text style={{ color: '#9CA3AF', fontSize: 12 }}>{remaining === 0 ? 'overdue' : 'to accept'}</Text></View></View><View style={{ flex: 1 }}><Text style={{ color: '#F9FAFB', fontSize: 24, lineHeight: 28, fontWeight: '800' }}>{machineLabel(ticket.asset)}</Text><Text style={{ color: '#9CA3AF', marginTop: 6, fontSize: 13 }}>{ticket.site.name}</Text><Text style={{ color: '#9CA3AF', fontSize: 13 }}>{ticket.ticketNo}</Text></View></View>
           <View style={{ flexDirection: 'row', gap: 12, padding: 12, borderRadius: 14, backgroundColor: '#111827', alignItems: 'center' }}>{photo ? <Image source={{ uri: `${API_URL}/tickets/${ticket.id}/photo/${photo.id}`, headers: { authorization: `Bearer ${token}` } }} style={{ width: 64, height: 64, borderRadius: 10 }} /> : <View style={{ width: 64, height: 64, borderRadius: 10, backgroundColor: '#374151', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#D1D5DB' }}>Photo</Text></View>}<Text numberOfLines={3} style={{ color: '#E5E7EB', flex: 1, fontSize: 14, lineHeight: 20 }}>{ticket.description}</Text></View>
           {!!error && <Text accessibilityRole="alert" style={{ color: '#FCA5A5' }}>{error}</Text>}
           <Pressable accessibilityRole="button" disabled={busy} onPress={onAccept} style={{ height: 60, borderRadius: 16, backgroundColor: '#22C55E', alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 }}>{busy ? <ActivityIndicator color="#052E16" /> : <Text style={{ color: '#052E16', fontSize: 18, fontWeight: '800' }}>Accept ticket</Text>}</Pressable>

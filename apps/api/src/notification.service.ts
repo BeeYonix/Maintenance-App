@@ -16,7 +16,7 @@ export type TicketNotice = {
   organizationId: string;
   siteId: string;
   ticketId: string;
-  event: 'created' | 'reopened' | 'transferred' | 'accepted' | 'eta_set' | 'resolved' | 'closed' | 'escalated' | 'eta_overrun';
+  event: 'created' | 'reopened' | 'transferred' | 'accepted' | 'eta_set' | 'eta_revised' | 'resolved' | 'closed' | 'escalated' | 'eta_overrun' | 'supervisor_handoff';
 };
 
 const preferenceSchema = z.object({
@@ -68,7 +68,7 @@ export class NotificationService {
   async ticketEvent(notice: TicketNotice): Promise<void> {
     const ticket = await this.prisma.tenant(notice.organizationId, (tx) => tx.ticket.findFirst({
       where: { id: notice.ticketId, organizationId: notice.organizationId },
-      include: { site: { select: { id: true, name: true } }, asset: { select: { name: true } }, raisedBy: { select: { id: true } } },
+      include: { site: { select: { id: true, name: true } }, asset: { select: { name: true } }, raisedBy: { select: { id: true } }, assignedTo: { select: { user: { select: { name: true, email: true } } } } },
     }));
     if (!ticket) return;
 
@@ -77,7 +77,7 @@ export class NotificationService {
       await this.queue.add('acceptance_timeout', notice, { jobId: this.acceptanceJobId(notice), delay: Math.max(0, ticket.acceptDeadlineAt.getTime() - Date.now()), attempts: 5, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: true });
     } else if (notice.event === 'accepted') {
       await this.removeJob(this.acceptanceJobId(notice));
-    } else if (notice.event === 'eta_set') {
+    } else if (notice.event === 'eta_set' || notice.event === 'eta_revised') {
       await this.removeJob(this.etaJobId(notice));
       if (ticket.etaAt) {
         const settings = await this.prisma.tenant(notice.organizationId, async (tx) => {
@@ -92,6 +92,7 @@ export class NotificationService {
     }
 
     const text = this.describe(notice.event, ticket.asset.name, ticket.site.name, ticket.etaMinutes);
+    if (notice.event === 'accepted' && ticket.assignedTo) text.body = `${ticket.assignedTo.user.name || ticket.assignedTo.user.email} accepted the ticket for ${ticket.asset.name} at ${ticket.site.name}.`;
     if (notice.event === 'escalated' && ticket.targetTechnicianIds.length) {
       const selected = await this.prisma.tenant(notice.organizationId, (tx) => tx.membership.findMany({
         where: { organizationId: notice.organizationId, id: { in: ticket.targetTechnicianIds }, role: 'TECHNICIAN' },
@@ -100,7 +101,7 @@ export class NotificationService {
       const names = selected.map((member) => member.user.name || member.user.email);
       if (names.length) text.body = `${names.join(', ')} did not accept the ticket for ${ticket.asset.name} at ${ticket.site.name} before the acceptance deadline.`;
     }
-    const targets = (await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id)).filter((target) => target.role !== 'TECHNICIAN' || !['created', 'reopened', 'transferred'].includes(notice.event) || !ticket.targetTechnicianIds.length || ticket.targetTechnicianIds.includes(target.id));
+    const targets = this.recipients(notice, ticket, await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id));
     const groupKey = this.groupKey(notice.event, notice.ticketId, notice.event === 'created' ? undefined : ticket.updatedAt.getTime());
     await this.prisma.tenant(notice.organizationId, (tx) => tx.notification.createMany({
       data: targets.map((target) => ({ organizationId: notice.organizationId, membershipId: target.id, siteId: notice.siteId, ticketId: notice.ticketId, groupKey, event: text.event, priority: text.priority, title: text.title, body: text.body })),
@@ -109,6 +110,7 @@ export class NotificationService {
 
     const eventPayload = { organizationId: notice.organizationId, siteId: notice.siteId, ticketId: notice.ticketId, ticketNo: ticket.ticketNo, assetName: ticket.asset.name, status: ticket.status, etaAt: ticket.etaAt?.toISOString(), isEscalated: notice.event === 'escalated' || ticket.isEscalated };
     this.emitTicket(notice, eventPayload, targets);
+    if (notice.event === 'accepted' || notice.event === 'transferred') await this.stopTechnicianAlerts(notice, notice.event === 'transferred' ? ticket.acceptDeadlineAt : undefined);
     if (notice.event === 'escalated') {
       await this.queue.add('critical_email_fallback', { organizationId: notice.organizationId, groupKey }, { jobId: this.emailJobId(notice), delay: 10 * 60_000, attempts: 3, backoff: { type: 'exponential', delay: 30_000 }, removeOnComplete: true, removeOnFail: true });
     }
@@ -200,10 +202,16 @@ export class NotificationService {
     await this.prisma.tenant(organizationId, (tx) => tx.notification.updateMany({ where: { organizationId, groupKey, emailFallbackSentAt: null }, data: { emailFallbackSentAt: new Date() } }));
   }
 
-  async sendPushJob(notice: TicketNotice) {
-    const ticket = await this.prisma.tenant(notice.organizationId, (tx) => tx.ticket.findFirst({ where: { id: notice.ticketId, organizationId: notice.organizationId }, include: { site: { select: { name: true } }, asset: { select: { name: true } }, raisedBy: { select: { id: true } } } }));
+  async sendPushJob(notice: TicketNotice, groupKey: string) {
+    const ticket = await this.prisma.tenant(notice.organizationId, (tx) => tx.ticket.findFirst({ where: { id: notice.ticketId, organizationId: notice.organizationId }, select: { status: true, acceptDeadlineAt: true } }));
     if (!ticket) return;
-    await this.sendPush(notice, this.describe(notice.event, ticket.asset.name, ticket.site.name, ticket.etaMinutes), await this.targets(notice.organizationId, notice.siteId, notice.event, ticket.raisedBy.id));
+    const notifications = await this.prisma.tenant(notice.organizationId, (tx) => tx.notification.findMany({ where: { organizationId: notice.organizationId, groupKey, ticketId: notice.ticketId, membership: { active: true } }, select: { membershipId: true, title: true, body: true, priority: true, membership: { select: { role: true } } } }));
+    if (!notifications.length) return;
+    const targets = notifications.map((row) => ({ id: row.membershipId, role: row.membership.role }));
+    const first = notifications[0]!;
+    const text: NoticeText = { event: `ticket.${notice.event}`, title: first.title, body: first.body, priority: first.priority, pushRoles: this.describe(notice.event, '', '', null).pushRoles };
+    const offerExpired = ['created', 'reopened', 'transferred'].includes(notice.event) && (ticket.status !== 'RAISED' || ticket.acceptDeadlineAt.getTime() <= Date.now());
+    await this.sendPush(notice, text, offerExpired ? targets.filter((target) => target.role !== 'TECHNICIAN') : targets, ticket.acceptDeadlineAt);
   }
 
   async releasePushQueue(organizationId: string, groupKey: string) {
@@ -246,7 +254,7 @@ export class NotificationService {
         const notice: TicketNotice = { organizationId, siteId: ticket.siteId, ticketId: ticket.id, event: ticket.status === 'RAISED' ? 'escalated' : 'eta_overrun' };
         await this.queue.add(kind, notice, { jobId: kind === 'acceptance_timeout' ? this.acceptanceJobId(notice) : this.etaJobId(notice), delay: Math.max(0, deadline.getTime() - Date.now()), attempts: 5, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: true });
       }
-      const pendingNotifications = await this.prisma.tenant(organizationId, (tx) => tx.notification.findMany({ where: { organizationId, pushQueuedAt: null, event: { in: ['ticket.created', 'ticket.reopened', 'ticket.transferred', 'ticket.eta_set', 'ticket.resolved', 'ticket.escalated', 'ticket.eta_overrun'] }, ticketId: { not: null } }, select: { groupKey: true, siteId: true, ticketId: true, event: true } }));
+      const pendingNotifications = await this.prisma.tenant(organizationId, (tx) => tx.notification.findMany({ where: { organizationId, pushQueuedAt: null, event: { in: ['ticket.created', 'ticket.reopened', 'ticket.transferred', 'ticket.accepted', 'ticket.eta_set', 'ticket.eta_revised', 'ticket.resolved', 'ticket.closed', 'ticket.escalated', 'ticket.eta_overrun', 'ticket.supervisor_handoff'] }, ticketId: { not: null } }, select: { groupKey: true, siteId: true, ticketId: true, event: true } }));
       for (const row of new Map(pendingNotifications.map((item) => [item.groupKey, item])).values()) {
         if (!row.siteId || !row.ticketId) continue;
         const event = row.event.replace('ticket.', '') as TicketNotice['event'];
@@ -291,18 +299,33 @@ export class NotificationService {
     switch (event) {
       case 'created': return { ...base, title: 'New maintenance ticket', body: `${asset} needs attention at ${site}.`, priority: 'NORMAL', pushRoles: ['TECHNICIAN', 'OWNER'] };
       case 'reopened': return { ...base, title: 'Repair needs attention again', body: `${asset} is still broken at ${site}. Accept the reopened ticket.`, priority: 'HIGH', pushRoles: ['TECHNICIAN', 'OWNER'] };
-      case 'transferred': return { ...base, title: 'Maintenance ticket transferred', body: `${asset} at ${site} has been transferred to another technician. Accept before the new deadline.`, priority: 'HIGH', pushRoles: ['TECHNICIAN', 'OWNER'] };
-      case 'accepted': return { ...base, title: 'Ticket accepted', body: `A technician accepted the ticket for ${asset}.`, priority: 'LOW', pushRoles: [] };
-      case 'eta_set': return { ...base, title: 'Repair ETA set', body: `${asset} is expected to be ready in ${etaMinutes ?? 'an unknown number of'} minutes.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR'] };
-      case 'resolved': return { ...base, title: 'Repair completed', body: `${asset} has been marked as resolved.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR'] };
-      case 'closed': return { ...base, title: 'Ticket closed', body: `The maintenance ticket for ${asset} is closed.`, priority: 'LOW', pushRoles: [] };
+      case 'transferred': return { ...base, title: 'Maintenance ticket transferred', body: `${asset} at ${site} has a new technician assignment. Open the ticket to review it.`, priority: 'HIGH', pushRoles: ['TECHNICIAN', 'SUPERVISOR', 'OWNER'] };
+      case 'accepted': return { ...base, title: 'Ticket accepted', body: `A technician accepted the ticket for ${asset}.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR', 'OWNER'] };
+      case 'eta_set': return { ...base, title: 'Repair ETA set', body: `${asset} is expected to be ready in ${etaMinutes ?? 'an unknown number of'} minutes.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR', 'OWNER'] };
+      case 'eta_revised': return { ...base, title: 'Repair ETA extended', body: `The repair estimate for ${asset} at ${site} has changed. Open the ticket for the reason and new deadline.`, priority: 'HIGH', pushRoles: ['SUPERVISOR', 'OWNER'] };
+      case 'resolved': return { ...base, title: 'Repair completed', body: `${asset} has been marked as resolved. Please verify the machine.`, priority: 'NORMAL', pushRoles: ['SUPERVISOR', 'OWNER'] };
+      case 'closed': return { ...base, title: 'Ticket closed', body: `The maintenance ticket for ${asset} is closed.`, priority: 'NORMAL', pushRoles: ['TECHNICIAN', 'OWNER'] };
       case 'escalated': return { ...base, title: 'Critical: ticket not accepted', body: `No technician accepted the ticket for ${asset} at ${site} before its deadline.`, priority: 'CRITICAL', pushRoles: ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] };
       case 'eta_overrun': return { ...base, title: 'Repair ETA exceeded', body: `${asset} is still under maintenance past its estimated completion time.`, priority: 'HIGH', pushRoles: ['SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] };
+      case 'supervisor_handoff': return { ...base, title: 'Ticket handed over to you', body: `You are now responsible for ${asset} at ${site}. Review the repair and close the ticket after verification.`, priority: 'HIGH', pushRoles: ['SUPERVISOR'] };
     }
   }
 
+  private recipients(notice: TicketNotice, ticket: { targetTechnicianIds: string[]; assignedToMembershipId: string | null; responsibleSupervisorMembershipId: string }, targets: Target[]): Target[] {
+    return targets.filter((target) => {
+      if (target.role === 'OWNER') return notice.event !== 'supervisor_handoff';
+      if (target.role === 'SUPERVISOR') return target.id === ticket.responsibleSupervisorMembershipId && !['created', 'reopened', 'closed'].includes(notice.event);
+      if (target.role === 'TECHNICIAN') {
+        if (notice.event === 'closed') return target.id === ticket.assignedToMembershipId;
+        if (['created', 'reopened', 'transferred'].includes(notice.event)) return !ticket.targetTechnicianIds.length || ticket.targetTechnicianIds.includes(target.id);
+        return notice.event === 'escalated';
+      }
+      return notice.event === 'escalated' || notice.event === 'eta_overrun';
+    });
+  }
+
   private async targets(orgId: string, siteId: string, event: TicketNotice['event'], raisedById: string): Promise<Target[]> {
-    const allowed: Role[] = event === 'created' || event === 'reopened' || event === 'transferred' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : event === 'closed' ? ['OWNER'] : event === 'escalated' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : ['SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'];
+    const allowed: Role[] = event === 'created' || event === 'reopened' || event === 'transferred' || event === 'closed' || event === 'escalated' ? ['TECHNICIAN', 'SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'] : ['SUPERVISOR', 'SITE_MANAGER', 'ADMIN', 'OWNER'];
     return this.prisma.tenant(orgId, async (tx) => {
       const rows = await tx.membership.findMany({ where: { organizationId: orgId, active: true, role: { in: allowed } }, include: { user: { select: { name: true, email: true } }, sites: { select: { siteId: true } } } });
       const targets = rows.filter((row) => row.role === 'OWNER' || (row.allSites || row.sites.some((site) => site.siteId === siteId)));
@@ -321,13 +344,13 @@ export class NotificationService {
     });
   }
 
-  private async sendPush(notice: TicketNotice, text: NoticeText, targets: Target[]) {
+  private async sendPush(notice: TicketNotice, text: NoticeText, targets: Pick<Target, 'id' | 'role'>[], acceptDeadlineAt: Date) {
     const pushTargets = targets.filter((target) => text.pushRoles.includes(target.role));
     if (!pushTargets.length) return;
     const prefs = await this.prisma.tenant(notice.organizationId, (tx) => tx.notificationPreference.findMany({ where: { organizationId: notice.organizationId, membershipId: { in: pushTargets.map((target) => target.id) }, OR: [{ siteId: notice.siteId }, { siteId: null }] } }));
     const rows = await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.findMany({ where: { organizationId: notice.organizationId, membershipId: { in: pushTargets.map((target) => target.id) }, active: true } }));
     const messages: ExpoPushMessage[] = [];
-    const fcmTokens: { token: string; channelId: string }[] = [];
+    const fcmTokens: { token: string; channelId: string; technicianOffer: boolean }[] = [];
     for (const row of rows) {
       const isExpo = this.expo.isExpoPushToken(row.expoPushToken);
       if (!isExpo && row.platform !== 'android') continue;
@@ -335,13 +358,16 @@ export class NotificationService {
       const preferenceJson = preference?.preferences as { pushEvents?: Record<string, boolean> } | undefined;
       if (!shouldSendPush(preference ? { ...preferenceJson, quietHoursStart: preference.quietHoursStart, quietHoursEnd: preference.quietHoursEnd, timeZone: preference.timeZone } : null, text.event, text.priority, new Date())) continue;
       const technicianOffer = pushTargets.some((target) => target.id === row.membershipId && target.role === 'TECHNICIAN') && (notice.event === 'created' || notice.event === 'reopened' || notice.event === 'transferred');
-      const channelId = technicianOffer ? isExpo ? 'TicketAlerts' : 'TicketAlertsV2' : text.priority === 'CRITICAL' ? 'Critical' : text.priority === 'LOW' ? 'Low' : 'Normal';
+      const channelId = technicianOffer ? isExpo ? 'TicketAlerts' : 'TicketAlertsV2' : text.priority === 'CRITICAL' ? 'TicketCriticalV1' : text.priority === 'LOW' ? 'Low' : 'TicketUpdatesV1';
       if (isExpo) messages.push({ to: row.expoPushToken, title: text.title, body: text.body, sound: 'default', priority: text.priority === 'CRITICAL' || text.priority === 'HIGH' ? 'high' : 'default', channelId, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: channelId === 'TicketAlerts' ? 'technician-offer' : 'other', url: `maintenance://ticket/${notice.ticketId}` } });
-      else fcmTokens.push({ token: row.expoPushToken, channelId });
+      else fcmTokens.push({ token: row.expoPushToken, channelId, technicianOffer });
     }
-    if (this.fcm) await Promise.all(fcmTokens.map(async ({ token, channelId }) => {
+    if (fcmTokens.length && !this.fcm) throw new Error('Firebase push credentials are not configured for Android device notifications');
+    if (this.fcm) await Promise.all(fcmTokens.map(async ({ token, channelId, technicianOffer }) => {
       try {
-        await this.fcm!.send({ token, notification: { title: text.title, body: text.body }, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: channelId === 'TicketAlertsV2' ? 'technician-offer' : 'other' }, android: { priority: 'high', notification: { channelId, sound: channelId === 'TicketAlertsV2' ? 'ticket_alert_notification' : 'default', visibility: 'public', priority: 'max' } } });
+        await this.fcm!.send(technicianOffer
+          ? { token, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: 'technician-offer', title: text.title, body: text.body, deadlineAt: acceptDeadlineAt.toISOString() }, android: { priority: 'high', ttl: Math.max(0, acceptDeadlineAt.getTime() - Date.now()) } }
+          : { token, notification: { title: text.title, body: text.body }, data: { type: 'ticket', ticketId: notice.ticketId, alertKind: 'other' }, android: { priority: 'high', notification: { channelId, sound: 'default', visibility: 'public', priority: 'max' } } });
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.updateMany({ where: { expoPushToken: token }, data: { active: false } }));
@@ -358,6 +384,18 @@ export class NotificationService {
       }
     }
     if (receiptRefs.length) await this.queue.add('push_receipts', { organizationId: notice.organizationId, receiptRefs }, { jobId: `push_receipts_${notice.organizationId}_${notice.ticketId}_${Date.now()}`, delay: 15 * 60_000, attempts: 4, backoff: { type: 'exponential', delay: 60_000 }, removeOnComplete: true, removeOnFail: true });
+  }
+
+  private async stopTechnicianAlerts(notice: TicketNotice, newDeadline?: Date) {
+    if (!this.fcm) return;
+    const devices = await this.prisma.tenant(notice.organizationId, (tx) => tx.deviceToken.findMany({
+      where: { organizationId: notice.organizationId, active: true, platform: 'android', membership: { role: 'TECHNICIAN' } },
+      select: { expoPushToken: true },
+    }));
+    await Promise.all(devices.filter((device) => !this.expo.isExpoPushToken(device.expoPushToken)).map(async (device) => {
+      try { await this.fcm!.send({ token: device.expoPushToken, data: { alertKind: 'technician-stop', ticketId: notice.ticketId, ...(newDeadline ? { stopBeforeDeadlineAt: newDeadline.toISOString() } : {}) }, android: { priority: 'high', ttl: 60_000 } }); }
+      catch (error) { console.warn('FCM stop alert failed', (error as { code?: string }).code ?? error); }
+    }));
   }
 
   private emitTicket(notice: TicketNotice, payload: Record<string, unknown>, targets: Target[]) {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { apiRequest } from '@maintenance/api-client';
+import { apiRequest, compareMachinesByCode } from '@maintenance/api-client';
 import type { WorkflowSettings } from '@maintenance/shared';
 import { OwnerDashboard } from './OwnerDashboard';
 import { AdminWorkspace, ApprovalInbox, BillingWorkspace } from './Governance';
@@ -24,20 +24,6 @@ type Asset = { id: string; name: string; machineCode: string | null; capacitySiz
 type SettingsResponse = { settings: Record<string, unknown>; effective: WorkflowSettings };
 type Tab = 'dashboard' | 'running' | 'broken' | 'maintenance' | 'alerts' | 'tickets' | 'owners' | 'sites' | 'users' | 'assets' | 'settings' | 'organization' | 'approvals' | 'billing' | 'admin';
 type Branding = { name: string; hasLogo: boolean; logoVersion: string | null; canEdit: boolean };
-
-function compareAssetsByCode(left: Asset, right: Asset): number {
-  const leftCode = left.machineCode ?? '';
-  const rightCode = right.machineCode ?? '';
-  const leftNumber = leftCode.match(/(\d+)\s*$/);
-  const rightNumber = rightCode.match(/(\d+)\s*$/);
-  if (leftNumber && rightNumber) {
-    const difference = Number(leftNumber[1]) - Number(rightNumber[1]);
-    if (difference) return difference;
-  } else if (leftNumber || rightNumber) {
-    return leftNumber ? -1 : 1;
-  }
-  return leftCode.localeCompare(rightCode, undefined, { numeric: true }) || left.name.localeCompare(right.name);
-}
 
 export function Management({ session, role, onSignOut }: { session: Session; role: 'OWNER' | 'SITE_MANAGER'; onSignOut: () => void }) {
   const factoryHead = role === 'SITE_MANAGER';
@@ -152,7 +138,7 @@ export function Management({ session, role, onSignOut }: { session: Session; rol
   }
 
   const visibleMembers = members.filter((member) => member.active).filter((member) => !ownerSiteId || member.allSites || member.sites.some(({site}) => site.id === ownerSiteId)).filter((member) => userFilter === 'All' || ({Owners:'OWNER',Admins:'ADMIN','Site managers':'SITE_MANAGER',Supervisors:'SUPERVISOR',Technicians:'TECHNICIAN'} as Record<string,string>)[userFilter] === member.role);
-  const visibleAssets = assets.filter((asset) => (!ownerSiteId || asset.site.id === ownerSiteId) && (!assetSearch || `${asset.name} ${asset.machineCode ?? ``} ${asset.qrCodeValue}`.toLowerCase().includes(assetSearch.toLowerCase())) && (assetFilter === 'All' || assetFilter.startsWith('category:') && asset.category?.id === assetFilter.slice(9) || assetFilter === 'Maintenance' && asset.status === 'UNDER_MAINTENANCE' || asset.status === assetFilter.toUpperCase())).sort(compareAssetsByCode);
+  const visibleAssets = assets.filter((asset) => (!ownerSiteId || asset.site.id === ownerSiteId) && (!assetSearch || `${asset.name} ${asset.machineCode ?? ``} ${asset.qrCodeValue}`.toLowerCase().includes(assetSearch.toLowerCase())) && (assetFilter === 'All' || assetFilter.startsWith('category:') && asset.category?.id === assetFilter.slice(9) || assetFilter === 'Maintenance' && asset.status === 'UNDER_MAINTENANCE' || asset.status === assetFilter.toUpperCase())).sort(compareMachinesByCode);
   return <main className="owner-shell management-page">
     <aside className="owner-sidebar"><div className="owner-brand"><img src="/breakdown-buddy.svg" alt="Breakdown Buddy logo" /><strong className="brand-name"><span>B</span>reakdown <span>B</span>uddy</strong></div><nav aria-label="Management pages">{(['dashboard', 'alerts', 'tickets', 'sites', 'assets', 'users', 'owners', 'approvals', 'settings', 'organization', 'billing', 'admin'] as const).filter((item) => factoryHead ? ['dashboard', 'alerts', 'tickets', 'assets', 'users'].includes(item) : item !== 'organization' || branding?.canEdit).map((item) => <button key={item} onClick={() => setTab(item)} className={tab === item || item === 'dashboard' && (tab === 'running' || tab === 'broken' || tab === 'maintenance') ? 'active' : ''}>{item === 'settings' ? 'Settings' : item === 'organization' ? 'Organization' : item === 'admin' ? 'System Admin' : item === 'billing' ? 'Billing' : item === 'approvals' ? 'Approvals' : item}</button>)}</nav><div className="owner-sidebar-foot"><span>{factoryHead ? 'Unit head workspace' : 'Organization workspace'}</span><button onClick={onSignOut}>Sign out</button></div></aside>
     <div className="owner-main">
