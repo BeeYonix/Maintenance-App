@@ -36,7 +36,6 @@ type ExpoPushMessage = { to: string; title: string; body: string; sound: 'defaul
 type ExpoTicket = { status: 'ok'; id: string } | { status: 'error'; message: string; details?: { error?: string } };
 type ExpoReceipt = { status: 'ok' } | { status: 'error'; details?: { error?: string } };
 type ExpoApi = {
-  isExpoPushToken(token: string): boolean;
   chunkPushNotifications(messages: ExpoPushMessage[]): ExpoPushMessage[][];
   sendPushNotificationsAsync(messages: ExpoPushMessage[]): Promise<ExpoTicket[]>;
   chunkPushNotificationReceiptIds(receiptIds: string[]): string[][];
@@ -46,6 +45,7 @@ type ExpoApi = {
 @Injectable()
 export class NotificationService {
   private expo!: ExpoApi;
+  private isExpoPushToken!: (token: string) => boolean;
   private fcm: Messaging | null = null;
   constructor(
     private readonly prisma: PrismaService,
@@ -56,6 +56,7 @@ export class NotificationService {
 
   async onModuleInit() {
     const { Expo } = await import('expo-server-sdk');
+    this.isExpoPushToken = Expo.isExpoPushToken;
     this.expo = new Expo({ accessToken: process.env.EXPO_ACCESS_TOKEN }) as unknown as ExpoApi;
     if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
       const credentials = JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS, 'utf8'));
@@ -181,7 +182,7 @@ export class NotificationService {
   async registerDevice(user: Principal, input: unknown) {
     const data = deviceSchema.parse(input);
     const nativeAndroidToken = data.platform === 'android' && data.expoPushToken.length >= 50 && !/\s/.test(data.expoPushToken);
-    if (!this.expo.isExpoPushToken(data.expoPushToken) && !nativeAndroidToken) throw new BadRequestException({ code: 'INVALID_PUSH_TOKEN', message: 'A valid device push token is required' });
+    if (!this.isExpoPushToken(data.expoPushToken) && !nativeAndroidToken) throw new BadRequestException({ code: 'INVALID_PUSH_TOKEN', message: 'A valid device push token is required' });
     try {
       return await this.prisma.tenant(user.orgId, async (tx) => {
         const existing = await tx.deviceToken.findUnique({ where: { expoPushToken: data.expoPushToken } });
@@ -352,7 +353,7 @@ export class NotificationService {
     const messages: ExpoPushMessage[] = [];
     const fcmTokens: { token: string; channelId: string; technicianOffer: boolean }[] = [];
     for (const row of rows) {
-      const isExpo = this.expo.isExpoPushToken(row.expoPushToken);
+      const isExpo = this.isExpoPushToken(row.expoPushToken);
       if (!isExpo && row.platform !== 'android') continue;
       const preference = prefs.find((item) => item.membershipId === row.membershipId && item.siteId === notice.siteId) ?? prefs.find((item) => item.membershipId === row.membershipId && item.siteId === null);
       const preferenceJson = preference?.preferences as { pushEvents?: Record<string, boolean> } | undefined;
@@ -392,7 +393,7 @@ export class NotificationService {
       where: { organizationId: notice.organizationId, active: true, platform: 'android', membership: { role: 'TECHNICIAN' } },
       select: { expoPushToken: true },
     }));
-    await Promise.all(devices.filter((device) => !this.expo.isExpoPushToken(device.expoPushToken)).map(async (device) => {
+    await Promise.all(devices.filter((device) => !this.isExpoPushToken(device.expoPushToken)).map(async (device) => {
       try { await this.fcm!.send({ token: device.expoPushToken, data: { alertKind: 'technician-stop', ticketId: notice.ticketId, ...(newDeadline ? { stopBeforeDeadlineAt: newDeadline.toISOString() } : {}) }, android: { priority: 'high', ttl: 60_000 } }); }
       catch (error) { console.warn('FCM stop alert failed', (error as { code?: string }).code ?? error); }
     }));

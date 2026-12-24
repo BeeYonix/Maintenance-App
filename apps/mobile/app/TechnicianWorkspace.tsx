@@ -63,6 +63,7 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   const [alertClosing, setAlertClosing] = React.useState(false);
   const [alertError, setAlertError] = React.useState('');
   const [foreground, setForeground] = React.useState(AppState.currentState === 'active');
+  const [nativeSoundStarted, setNativeSoundStarted] = React.useState(false);
   const alertSound = useAudioPlayer(require('../assets/ticket-alert.wav'));
   const seenAlerts = React.useRef(new Set<string>());
   const acceptingAlert = React.useRef(false);
@@ -91,8 +92,25 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
 
   const incoming = tickets.filter((ticket) => ticket.status === 'RAISED');
   const ringingTicket = unacceptedTickets[0];
-  const nativeAlert = NativeModules.TicketAlertNative as { stopTicket: (id: string) => void; stopAll: () => void } | undefined;
-  const shouldSound = foreground && !!ringingTicket && !nativeAlert;
+  const nativeAlert = NativeModules.TicketAlertNative as { startTicket?: (id: string, deadline: number, title: string, body: string) => Promise<boolean>; stopTicket: (id: string) => void; stopAll: () => void } | undefined;
+  const lastRingingId = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!ringingTicket) {
+      if (lastRingingId.current) nativeAlert?.stopTicket(lastRingingId.current);
+      lastRingingId.current = null;
+      setNativeSoundStarted(false);
+      return;
+    }
+    lastRingingId.current = ringingTicket.id;
+    if (!foreground || !nativeAlert?.startTicket) { setNativeSoundStarted(false); return; }
+    let live = true;
+    setNativeSoundStarted(false);
+    void nativeAlert.startTicket(ringingTicket.id, Date.parse(ringingTicket.acceptDeadlineAt), `New ticket: ${machineLabel(ringingTicket.asset)}`, 'Tap to accept this maintenance ticket')
+      .then(() => { if (live) setNativeSoundStarted(true); })
+      .catch(() => { if (live) setNativeSoundStarted(false); });
+    return () => { live = false; };
+  }, [ringingTicket?.id, ringingTicket?.acceptDeadlineAt, foreground]);
+  const shouldSound = foreground && !!ringingTicket && !nativeSoundStarted;
   React.useEffect(() => {
     if (!shouldSound) { alertSound.pause(); Vibration.cancel(); return; }
     let cancelled = false;
@@ -168,14 +186,14 @@ export function TechnicianWorkspace({ call, socket, token, siteId, sites, member
   };
 
   return <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
-    <View style={s.topBar}><View style={s.topIdentity}><BrandLockup compact /><Pressable onPress={() => settingsOpen ? setSettingsOpen(false) : selected ? close() : setSection('Incoming')}><Text style={s.topTitle}>{settingsOpen ? 'Settings' : selected ? selected.status === 'RAISED' ? 'Incoming ticket' : selected.status === 'ACCEPTED' ? 'Diagnosis and ETA' : 'Repair in progress' : 'My tickets'}</Text></Pressable></View><Pressable accessibilityRole="button" onPress={() => { setMotion({ preset: 'forwardSlide', direction: settingsOpen ? 'back' : 'forward' }); setSettingsOpen((open) => !open); }}><Text style={s.topAction}>{settingsOpen ? 'Back' : 'More  ⋯'}</Text></Pressable></View>
+    <View style={s.topBar}><BrandLockup compact /><View style={s.topBarBottom}><Pressable style={{ flex: 1, minWidth: 0 }} onPress={() => settingsOpen ? setSettingsOpen(false) : selected ? close() : setSection('Incoming')}><Text numberOfLines={1} style={s.topTitle}>{settingsOpen ? 'Settings' : selected ? selected.status === 'RAISED' ? 'Incoming ticket' : selected.status === 'ACCEPTED' ? 'Diagnosis and ETA' : 'Repair in progress' : 'My tickets'}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { setMotion({ preset: 'forwardSlide', direction: settingsOpen ? 'back' : 'forward' }); setSettingsOpen((open) => !open); }}><Text style={s.topAction}>{settingsOpen ? 'Back' : 'More  ⋯'}</Text></Pressable></View></View>
     <ScreenTransition key={settingsOpen ? 'settings' : selected ? `${selected.id}:${selected.status}` : `list:${section}`} preset={motion.preset} direction={motion.direction}>{settingsOpen ? <TechnicianSettings call={call} sites={sites} pushStatus={pushStatus} onSignOut={onSignOut} /> : selected ? <TicketView ticket={selected} token={token} now={now + offset} busy={busy} call={call} membershipId={membershipId} onTransfer={(technicianId, reason) => void transfer(technicianId, reason)} onBack={close} onAccept={() => void perform(`/tickets/${selected.id}/accept`)} onDiagnose={(diagnosis, etaMinutes) => void perform(`/tickets/${selected.id}/diagnosis`, { diagnosis, etaMinutes })} onRevise={(etaMinutes, reason) => void perform(`/tickets/${selected.id}/eta`, { etaMinutes, reason }, 'PATCH')} onResolve={(resolution) => void perform(`/tickets/${selected.id}/resolve`, { resolution })} /> : <ScrollView style={s.scroll} refreshControl={<RefreshControl refreshing={refreshing} tintColor={c.yellow} onRefresh={() => { setRefreshing(true); void load(); }} />}>
       <Text style={s.greeting}>{greeting}, {displayName}</Text>
       <View style={s.tabs}>{(['Incoming', 'Active', 'Done'] as const).map((item) => <Pressable key={item} onPress={() => { setMotion({ preset: 'crossFade', direction: 'forward' }); setSection(item); void Haptics.selectionAsync().catch(() => undefined); }} style={[s.tab, section === item && s.tabSelected]}><Text style={[s.tabText, section === item && s.tabTextSelected]}>{item}{item === 'Incoming' ? ` ${incoming.length}` : item === 'Active' ? ` ${active.length}` : ''}</Text></Pressable>)}</View>
       <Text style={s.hint}>{section === 'Incoming' ? 'Incoming: accept before the timer ends' : section === 'Active' ? 'Your accepted tickets and active repairs' : 'Repairs completed by you'}</Text>
       {error ? <Text style={s.error}>{error}</Text> : null}
       {loading ? <Skeleton rows={3} /> : rows.length === 0 ? <Text style={s.empty}>No {section.toLowerCase()} tickets right now.</Text> : rows.map((ticket, index) => <StaggerItem index={index} key={ticket.id}><MotionPressable accessibilityRole="button" onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1 }}><Text style={s.ticketName}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><View style={[s.badge, { backgroundColor: ticket.status === 'RAISED' ? c.yellow : ticket.status === 'REPAIR_IN_PROGRESS' ? c.blue : c.panel2 }]}><Text style={s.badgeText}>{ticket.status === 'RAISED' ? Date.parse(ticket.acceptDeadlineAt) > now + offset ? `${clock(Date.parse(ticket.acceptDeadlineAt) - now - offset)} left` : 'Overdue' : ticket.status === 'REPAIR_IN_PROGRESS' && ticket.etaAt ? `${clock(Date.parse(ticket.etaAt) - now - offset)} left` : ticket.status === 'ACCEPTED' ? 'Diagnose' : ticket.status === 'RESOLVED_BY_TECH' ? 'Awaiting close' : 'Done'}</Text></View></MotionPressable></StaggerItem>)}
-      {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View><Text style={s.ticketName}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue }]}>Open →</Text></Pressable>)}
+      {section === 'Incoming' && <><Text style={s.sectionTitle}>Active repair</Text>{active.filter((ticket) => ticket.status === 'REPAIR_IN_PROGRESS').slice(0, 1).map((ticket) => <Pressable key={ticket.id} onPress={() => void open(ticket)} style={s.ticketRow}><View style={{ flex: 1, minWidth: 0 }}><Text style={s.ticketName}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · {ticket.ticketNo}</Text></View><Text style={[s.ticketMeta, { color: c.blue, flexShrink: 0 }]}>Open →</Text></Pressable>)}
       <View style={s.metrics}><View style={s.metric}><Text style={s.metricNumber}>{fixedThisWeek}</Text><Text style={s.ticketMeta}>Fixed this week</Text></View><View style={s.metric}><Text style={s.metricNumber}>{averageAcceptSeconds}s</Text><Text style={s.ticketMeta}>Avg. accept time</Text></View></View></>}
     </ScrollView>}</ScreenTransition>
     <TechnicianTicketPopup ticket={alertTicket} token={token} serverNow={now + offset} busy={alertBusy} closing={alertClosing} error={alertError} onAccept={() => void acceptAlert()} onDetails={() => { if (alertTicket) void open(alertTicket); dismissAlert(); setSettingsOpen(false); }} onDismiss={dismissAlert} />
@@ -208,7 +226,7 @@ function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, 
       <Pressable onPress={onBack}><Text style={s.back}>‹  My tickets</Text></Pressable>
       {ticket.status === 'RAISED' ? <>
         <View style={s.ticketHeading}><Text style={s.hint}>New ticket {ticket.ticketNo}</Text><Text style={[s.badgeText, s.priority]}>{ticket.priority || 'HIGH'}</Text></View>
-        <View style={s.countCircle}><Text style={s.countNumber}>{clock(remaining)}</Text><Text style={s.ticketMeta}>to accept</Text></View>
+        <View style={s.countCircle}><Text numberOfLines={1} adjustsFontSizeToFit style={s.countNumber}>{clock(remaining)}</Text><Text style={s.ticketMeta}>to accept</Text></View>
         <Text style={s.machineTitle}>{machineLabel(ticket.asset)}</Text><Text style={s.ticketMeta}>{ticket.site.name} · raised by {ticket.raisedBy.user.name || ticket.raisedBy.user.email}</Text>
         {photo ? <Image source={{ uri: `${API_URL}/tickets/${ticket.id}/photo/${photo.id}`, headers: { authorization: `Bearer ${token}` } }} style={s.photo} resizeMode="cover" /> : <View style={s.photoPlaceholder}><Text style={s.ticketMeta}>Photo from supervisor unavailable</Text></View>}
         <View style={s.note}><Text style={s.noteText}>{ticket.description}</Text></View>
@@ -222,7 +240,7 @@ function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, 
         <Text style={s.hint}>The supervisor and owner will see the ETA when you start the timer.</Text>
       </> : <>
         <View style={s.ticketHeading}><Text style={s.hint}>{ticket.ticketNo} · {machineLabel(ticket.asset)}</Text><Text style={[s.badgeText, { color: c.blue }]}>{ticket.status === 'REPAIR_IN_PROGRESS' ? 'IN REPAIR' : ticket.status === 'RESOLVED_BY_TECH' ? 'AWAITING SUPERVISOR' : 'DONE'}</Text></View>
-        {ticket.status === 'REPAIR_IN_PROGRESS' && <><Text style={[s.hint, { textAlign: 'center', marginTop: 28 }]}>Time left to fix</Text><Text style={s.repairCountdown}>{clock(remaining)}</Text><Text style={[s.hint, { textAlign: 'center' }]}>{ticket.etaAt ? `Machine back by ${new Date(ticket.etaAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'ETA pending'}</Text>
+        {ticket.status === 'REPAIR_IN_PROGRESS' && <><Text style={[s.hint, { textAlign: 'center', marginTop: 28 }]}>Time left to fix</Text><Text numberOfLines={1} adjustsFontSizeToFit style={s.repairCountdown}>{clock(remaining)}</Text><Text style={[s.hint, { textAlign: 'center' }]}>{ticket.etaAt ? `Machine back by ${new Date(ticket.etaAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'ETA pending'}</Text>
         <View style={s.progressTrack}><View style={[s.progressBar, { width: `${progress}%`, backgroundColor: remaining > 0 ? c.blue : c.yellow }]} /></View></>}
         <View style={s.note}><Text style={s.ticketName}>Diagnosis</Text><Text style={s.noteText}>{ticket.diagnosis || 'No diagnosis recorded'}</Text></View>
         <View style={s.note}><Text style={s.ticketName}>Timeline</Text>{ticket.events?.map((event, index) => <Text key={`${event.createdAt}-${index}`} style={s.noteText}>{new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  {event.type.replaceAll('_', ' ').toLowerCase()}{event.type === 'TICKET_TRANSFERRED' ? ` to ${event.details?.toTechnicianName || 'another technician'}: ${event.details?.reason || ''}` : event.type === 'ETA_REVISED' ? `: ${event.details?.reason || 'ETA changed'}` : ''}</Text>)}</View>
@@ -237,7 +255,8 @@ function TicketView({ ticket, token, now, busy, call, membershipId, onTransfer, 
 
 const s = {
   screen: { flex: 1, backgroundColor: c.bg } as const,
-  topBar: { height: 60, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: c.line, flexDirection: 'row' as const, justifyContent: 'space-between' as const, alignItems: 'center' as const },
+  topBar: { minHeight: 76, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderColor: c.line, justifyContent: 'center' as const, gap: 4 },
+  topBarBottom: { flexDirection: 'row' as const, alignItems: 'center' as const, justifyContent: 'space-between' as const, gap: 12 },
   topIdentity: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 9 }, logo: { width: 28, height: 28, borderRadius: 6, backgroundColor: c.panel },
   topTitle: { color: c.white, fontSize: 19, fontWeight: '700' as const }, topAction: { color: c.muted, fontSize: 14, fontWeight: '700' as const },
   scroll: { flex: 1, paddingHorizontal: 15 }, greeting: { color: c.white, fontSize: 21, fontWeight: '800' as const, marginTop: 22, marginBottom: 16 },
@@ -246,7 +265,7 @@ const s = {
   ticketRow: { backgroundColor: c.panel, borderRadius: 13, minHeight: 76, padding: 16, marginTop: 13, flexDirection: 'row' as const, alignItems: 'center' as const, gap: 8 }, ticketName: { color: c.white, fontSize: 16, fontWeight: '800' as const }, ticketMeta: { color: c.muted, fontSize: 13, marginTop: 4 }, badge: { borderRadius: 20, paddingHorizontal: 10, paddingVertical: 7 }, badgeText: { color: c.bg, fontWeight: '800' as const, fontSize: 12 },
   sectionTitle: { color: c.muted, fontSize: 14, marginTop: 24 }, metrics: { flexDirection: 'row' as const, gap: 10, marginTop: 16 }, metric: { flex: 1, minHeight: 88, backgroundColor: c.panel, padding: 16, borderRadius: 12 }, metricNumber: { color: c.white, fontSize: 24, fontWeight: '800' as const },
   detail: { flex: 1, paddingHorizontal: 15, paddingBottom: 10 }, back: { color: c.muted, paddingVertical: 10 }, ticketHeading: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, alignItems: 'center' as const }, priority: { color: c.bg, backgroundColor: c.yellow, padding: 5, borderRadius: 10 },
-  countCircle: { width: 112, height: 112, borderRadius: 56, borderWidth: 7, borderColor: c.yellow, alignSelf: 'center' as const, alignItems: 'center' as const, justifyContent: 'center' as const, marginVertical: 18 }, countNumber: { color: c.white, fontSize: 30, fontWeight: '900' as const }, machineTitle: { color: c.white, fontSize: 19, fontWeight: '800' as const, marginTop: 14 },
+  countCircle: { width: 120, height: 120, borderRadius: 60, borderWidth: 7, borderColor: c.yellow, alignSelf: 'center' as const, alignItems: 'center' as const, justifyContent: 'center' as const, marginVertical: 18 }, countNumber: { color: c.white, fontSize: 28, fontWeight: '900' as const, width: 100, textAlign: 'center' as const }, machineTitle: { color: c.white, fontSize: 19, fontWeight: '800' as const, marginTop: 14 },
   photo: { height: 175, width: '100%' as const, borderRadius: 11, marginTop: 18 }, photoPlaceholder: { height: 175, borderRadius: 11, marginTop: 18, backgroundColor: c.panel2, justifyContent: 'center' as const, alignItems: 'center' as const }, note: { backgroundColor: c.panel, padding: 13, borderRadius: 11, marginTop: 11 }, noteText: { color: c.white, fontSize: 12, lineHeight: 18, marginTop: 3 },
   button: { borderRadius: 10, minHeight: 49, justifyContent: 'center' as const, alignItems: 'center' as const, marginTop: 9 }, buttonText: { color: c.bg, fontWeight: '800' as const, fontSize: 14 }, secondaryLink: { alignItems: 'center' as const, paddingVertical: 13 },
   fieldLabel: { color: c.white, fontSize: 12, fontWeight: '700' as const, marginTop: 22, marginBottom: 9 }, chips: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6 }, chip: { backgroundColor: c.panel, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 }, chipText: { color: c.white, fontSize: 12, fontWeight: '700' as const }, input: { backgroundColor: c.panel, borderRadius: 10, padding: 13, color: c.white, minHeight: 48 }, finding: { minHeight: 100, textAlignVertical: 'top' as const }, toggle: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, backgroundColor: c.panel, borderRadius: 9, padding: 13, marginTop: 14 },

@@ -51,7 +51,8 @@ describe('Android ticket push', () => {
     };
     const prisma = { tenant: jest.fn((_orgId: string, work: (client: typeof tx) => Promise<unknown>) => work(tx)) } as unknown as PrismaService;
     const service = new NotificationService(prisma, {} as EmailService, {} as NotificationsGateway, {} as TicketQueueService);
-    Reflect.set(service, 'expo', { isExpoPushToken: () => false, chunkPushNotifications: () => [] });
+    Reflect.set(service, 'expo', { chunkPushNotifications: () => [] });
+    Reflect.set(service, 'isExpoPushToken', () => false);
     Reflect.set(service, 'fcm', { send });
 
     await Reflect.get(service, 'sendPush').call(service,
